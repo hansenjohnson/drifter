@@ -4,7 +4,7 @@
 GPS_DEVICE="/dev/ttyUSB0"                       # Your GPS device
 AUDIO_DEVICE="sysdefault"                       # Audio input device (modify if necessary)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
-FILE_DURATION="60"                             # File duration in seconds (5 minutes)
+FILE_DURATION="300"                             # File duration in seconds (5 minutes)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
 DATA_DIRECTORY="/home/hjohnson/Drifter/Data"    # Path to data directory
 
