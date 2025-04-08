@@ -4,7 +4,7 @@
 GPS_DEVICE="/dev/ttyUSB0"                       # Your GPS device
 AUDIO_DEVICE="sysdefault"                       # Audio input device (modify if necessary)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
-FILE_DURATION="300"                             # File duration in seconds (5 minutes)
+FILE_DURATION="60"                             # File duration in seconds (5 minutes)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
 DATA_DIRECTORY="/home/hjohnson/Drifter/Data"    # Path to data directory
 
@@ -97,34 +97,53 @@ echo "### Starting recording... ###"
 echo ""
 while true; do
     
-    # Force a time sync with the GPS
-    echo "Synchronizing time with GPS..."
-    sudo chronyc makestep
-    sudo chronyc tracking
-    echo ""
-    
     # Define filenames based on timestamp
     TIMESTAMP="$(date +'%Y-%m-%d_%H%M%S')"
     GPS_FILE="$DATA_DIRECTORY/$TIMESTAMP.gps"
+    LOG_FILE="$DATA_DIRECTORY/$TIMESTAMP.log"
     WAV_FILE="$DATA_DIRECTORY/$TIMESTAMP.wav"
+    
+    # create log file
+    touch $LOG_FILE
+
+    echo "## Log for files beginning at: $TIMESTAMP ##" >> "$LOG_FILE" 
+    echo "" >> "$LOG_FILE"
+    
+    echo "Using the following parameters:" >> "$LOG_FILE" 
+    echo "    GPS_DEVICE=$GPS_DEVICE" >> "$LOG_FILE" 
+    echo "    AUDIO_DEVICE=$AUDIO_DEVICE" >> "$LOG_FILE" 
+    echo "    SAMPLE_RATE=$SAMPLE_RATE" >> "$LOG_FILE" 
+    echo "    ADC_GAIN=$ADC_GAIN" >> "$LOG_FILE" 
+    echo "    FILE_DURATION=$FILE_DURATION" >> "$LOG_FILE" 
+    echo "    DATA_DIRECTORY=$DATA_DIRECTORY" >> "$LOG_FILE" 
+    echo "" >> "$LOG_FILE" 
+
+    # Force a time sync with the GPS
+    echo "Synchronizing time with GPS..." >> "$LOG_FILE"
+    sudo chronyc makestep >> "$LOG_FILE" 2>&1
+    echo "" >> "$LOG_FILE"
+    echo "Chrony time sync details:" >> "$LOG_FILE"
+    sudo chronyc tracking >> "$LOG_FILE" 2>&1
+    echo "" >> "$LOG_FILE"
 
     # Record GPS data
-    echo "Recording to GPS file: $GPS_FILE"
-    gpspipe -P -r -o $GPS_FILE &
+    echo "Recording to GPS file: $GPS_FILE" >> "$LOG_FILE"
+    gpspipe -P -r -o $GPS_FILE & >> "$LOG_FILE" 2>&1
     GPS_PID=$!
 
     # Record acoustic data
-    echo "Recording to WAV file: $WAV_FILE"
-    arecord -D "$AUDIO_DEVICE" -r "$SAMPLE_RATE" -c 1 -f S16 -t wav -q "$WAV_FILE" &
+    echo "Recording to WAV file: $WAV_FILE" >> "$LOG_FILE"
+    arecord -D "$AUDIO_DEVICE" -r "$SAMPLE_RATE" -c 1 -f S16 -t wav -q "$WAV_FILE" & >> "$LOG_FILE" 2>&1
     PAM_PID=$!
+    echo "" >> "$LOG_FILE"
 
     # Sleep for file duration
-    echo "Recording for $FILE_DURATION seconds..."
+    echo "Recording for $FILE_DURATION seconds..." >> "$LOG_FILE"
     sleep $FILE_DURATION
 
     # Stop recording
     kill $GPS_PID
     kill $PAM_PID
-    echo "Recording stopped"
-    echo ""
+    echo "Recording stopped" >> "$LOG_FILE"
+    echo "" >> "$LOG_FILE"
 done
