@@ -32,14 +32,15 @@ echo ""
 if mount | grep -q $EXT_DIRECTORY; then
     echo "External drive is mounted!"
 else
-    echo "Error: External drive is not mounted. Mounting now..."
-    sudo mkdir $EXT_DIRECTORY
+    echo "External drive is not mounted. Mounting now..."
+    sudo mkdir -p $EXT_DIRECTORY
     sudo mount /dev/sda1 $EXT_DIRECTORY
 fi
 
 # Create data directory
 echo "Creating output directory at: $DATA_DIRECTORY"
-mkdir $DATA_DIRECTORY
+sudo chmod -R 777 $EXT_DIRECTORY
+sudo mkdir -p $DATA_DIRECTORY
 echo ""
 
 # Set gain level
