@@ -6,7 +6,8 @@ AUDIO_DEVICE="sysdefault"                       # Audio input device (modify if 
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
 FILE_DURATION="300"                             # File duration in seconds (5 minutes)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
-DATA_DIRECTORY="/home/hjohnson/Drifter/Data"    # Path to data directory
+EXT_DIRECTORY="/media/external"                 # Path to external storage
+DATA_DIRECTORY="$EXT_DIRECTORY/data"            # Path to data directory
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
@@ -26,6 +27,15 @@ echo "    ADC_GAIN=$ADC_GAIN"
 echo "    FILE_DURATION=$FILE_DURATION"
 echo "    DATA_DIRECTORY=$DATA_DIRECTORY"
 echo ""
+
+# Check if the external drive is mounted
+if mount | grep -q $EXT_DIRECTORY; then
+    echo "External drive is mounted!"
+else
+    echo "Error: External drive is not mounted. Mounting now..."
+    sudo mkdir $EXT_DIRECTORY
+    sudo mount /dev/sda1 $EXT_DIRECTORY
+fi
 
 # Create data directory
 echo "Creating output directory at: $DATA_DIRECTORY"
