@@ -1,0 +1,15 @@
+# machine specific
+.DS_Store
+
+# R specific
+.Rproj.user
+.Rhistory
+.RData
+.Ruserdata
+
+# Project specific
+data
+tests
+cad
+docs
+wrk
