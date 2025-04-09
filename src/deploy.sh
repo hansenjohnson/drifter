@@ -157,6 +157,11 @@ while true; do
     echo "    TIME_LIMIT=$TIME_LIMIT" >> "$LOG_FILE" 
     echo "" >> "$LOG_FILE" 
 
+    # Report system voltage
+    echo "Measured system voltage:" >> "$LOG_FILE" 
+    vcgencmd measure_volts >> "$LOG_FILE"
+    echo "" >> "$LOG_FILE" 
+
     # Force a time sync with the GPS
     echo "Synchronizing time with GPS..." >> "$LOG_FILE"
     sudo chronyc makestep >> "$LOG_FILE" 2>&1
