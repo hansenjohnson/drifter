@@ -8,7 +8,7 @@ FILE_DURATION="300"                             # File duration in seconds (5 mi
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
 EXT_DIRECTORY="/media/external"                 # Path to external storage
 DATA_DIRECTORY="$EXT_DIRECTORY/data"            # Path to data directory
-REQUIRE_GPS="1"                                 # Require GPS prior to recording audio
+TIME_LIMIT="3"                                  # Maximum time to wait for a GPS fix before recording
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
@@ -27,6 +27,7 @@ echo "    SAMPLE_RATE=$SAMPLE_RATE"
 echo "    ADC_GAIN=$ADC_GAIN"
 echo "    FILE_DURATION=$FILE_DURATION"
 echo "    DATA_DIRECTORY=$DATA_DIRECTORY"
+echo "    TIME_LIMIT=$TIME_LIMIT"
 echo ""
 
 # Check if the external drive is mounted
@@ -35,12 +36,11 @@ if mount | grep -q $EXT_DIRECTORY; then
 else
     echo "External drive is not mounted. Mounting now..."
     sudo mkdir -p $EXT_DIRECTORY
-    sudo mount /dev/sda1 $EXT_DIRECTORY
+    sudo mount -t exfat -o uid=hjohnson,gid=hjohnson /dev/sda1 $EXT_DIRECTORY
 fi
 
 # Create data directory
 echo "Creating output directory at: $DATA_DIRECTORY"
-sudo chmod -R 777 $EXT_DIRECTORY
 sudo mkdir -p $DATA_DIRECTORY
 echo ""
 
@@ -72,40 +72,61 @@ pkill gpspipe
 pkill arecord
 echo ""
 
-# 
-if [ "$REQUIRE_GPS" == "1"]; then
-    echo "Waiting to acquire GPS fix..."
-    # Check if gpsd is providing data from the GPS device
-    while true; do
-        # Get the GPS fix status using gpspipe and check if we have a valid fix
-        GPS_MODE=$(gpspipe -w -n 4 | grep -o '"mode":[0-9]*' | cut -d':' -f2)
-        
-        if [[ "$GPS_MODE" == "2" || "$GPS_MODE" == "3" ]]; then
-            echo "GPS fix obtained!"
-            break
-        else
-            echo "No GPS fix yet, waiting..."
-            sleep 3
-        fi
-    done
+# Record the start time
+START_TIME=$(date +%s)
 
-    echo "Waiting for chrony to sync time..."
-    # Check if gpsd is providing data from the GPS device
-    while true; do
-        # Get the leap status from chronyc tracking
-        LEAP_STATUS=$(chronyc tracking | grep -i "Leap status" | awk '{print $4}')
-        
-        # Check if leap status is normal
-        if [ "$LEAP_STATUS" == "Normal" ]; then
-            echo "Chrony tracking activated!"        
-            break
-        else
-            echo "Chrony is not activated yet, waiting..."
-            sleep 3
-        fi
-    done
-else
-    echo "Starting recording without waiting to acquire GPS..."
+echo "Waiting to acquire GPS fix..."
+while true; do
+    
+    # Get the current time
+    CURRENT_TIME=$(date +%s)
+    
+    # Calculate elapsed time
+    ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
+    
+    # Get the GPS fix status using gpspipe and check if we have a valid fix
+    GPS_MODE=$(gpspipe -w -n 4 | grep -o '"mode":[0-9]*' | cut -d':' -f2)
+    
+    if [[ "$GPS_MODE" == "2" || "$GPS_MODE" == "3" ]]; then
+        echo "GPS fix obtained :)"
+        break
+    fi
+
+    if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
+        echo "Time limit exceeded :( Starting to record without GPS..."
+        break
+    fi
+
+    echo "No GPS fix yet, waiting..."
+    sleep 3
+
+done
+
+echo "Waiting for chrony to sync time..."
+while true; do
+    
+    # Get the current time
+    CURRENT_TIME=$(date +%s)
+    
+    # Calculate elapsed time
+    ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
+    
+    # Get the leap status from chronyc tracking
+    LEAP_STATUS=$(chronyc tracking | grep -i "Leap status" | awk '{print $4}')
+    
+    # Check if leap status is normal
+    if [ "$LEAP_STATUS" == "Normal" ]; then
+        echo "Chrony tracking activated :)"        
+        break
+    fi
+
+    if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
+        echo "Time limit exceeded :( Starting to record without GPS..."
+        break
+    fi
+
+    echo "Chrony is not activated yet, waiting..."
+    sleep 3
 done
 
 # Main loop to collect data and sync time
@@ -133,6 +154,7 @@ while true; do
     echo "    ADC_GAIN=$ADC_GAIN" >> "$LOG_FILE" 
     echo "    FILE_DURATION=$FILE_DURATION" >> "$LOG_FILE" 
     echo "    DATA_DIRECTORY=$DATA_DIRECTORY" >> "$LOG_FILE" 
+    echo "    TIME_LIMIT=$TIME_LIMIT" >> "$LOG_FILE" 
     echo "" >> "$LOG_FILE" 
 
     # Force a time sync with the GPS
