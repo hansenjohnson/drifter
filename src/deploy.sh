@@ -8,7 +8,7 @@ FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
 EXT_DIRECTORY="/media/external"                 # Path to external storage
 DATA_DIRECTORY="$EXT_DIRECTORY/data"            # Path to data directory
-TIME_LIMIT="120"                                # Maximum time to wait for a GPS fix before recording (seconds)
+TIME_LIMIT="180"                                # Maximum time to wait for a GPS fix before recording (seconds)
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
@@ -133,18 +133,20 @@ done
 echo ""
 echo "### Starting recording... ###"
 echo ""
+CNT=1
 while true; do
     
     # Define filenames based on timestamp
     TIMESTAMP="$(date +'%Y-%m-%d_%H%M%S')"
-    GPS_FILE="$DATA_DIRECTORY/$TIMESTAMP.gps"
-    LOG_FILE="$DATA_DIRECTORY/$TIMESTAMP.log"
-    WAV_FILE="$DATA_DIRECTORY/$TIMESTAMP.wav"
+    GPS_FILE="$DATA_DIRECTORY/$CNT-$TIMESTAMP.gps"
+    LOG_FILE="$DATA_DIRECTORY/$CNT-$TIMESTAMP.log"
+    WAV_FILE="$DATA_DIRECTORY/$CNT-$TIMESTAMP.wav"
     
     # create log file
     touch $LOG_FILE
 
     echo "## Log for files beginning at: $TIMESTAMP ##" >> "$LOG_FILE" 
+    echo "File number: $CNT" >> "$LOG_FILE" 
     echo "" >> "$LOG_FILE"
     
     echo "Using the following parameters:" >> "$LOG_FILE" 
@@ -190,4 +192,7 @@ while true; do
     kill $PAM_PID
     echo "Recording stopped" >> "$LOG_FILE"
     echo "" >> "$LOG_FILE"
+
+    # increase counter
+    ((CNT++))
 done
