@@ -8,7 +8,7 @@ FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
 EXT_DIRECTORY="/media/external"                 # Path to external storage
 DATA_DIRECTORY="$EXT_DIRECTORY/data"            # Path to data directory
-TIME_LIMIT="180"                                # Maximum time to wait for a GPS fix before recording (seconds)
+TIME_LIMIT="300"                                # Maximum time to wait for a GPS fix before recording (seconds)
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
