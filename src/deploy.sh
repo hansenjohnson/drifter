@@ -85,7 +85,7 @@ while true; do
     ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
     
     # Get the GPS fix status using gpspipe and check if we have a valid fix
-    GPS_MODE=$(gpspipe -w -n 4 | grep -o '"mode":[0-9]*' | cut -d':' -f2)
+    GPS_MODE=$(gpspipe -w -n 4 -x 2 | grep -o '"mode":[0-9]*' | cut -d':' -f2)
     
     if [[ "$GPS_MODE" == "2" || "$GPS_MODE" == "3" ]]; then
         echo "GPS fix obtained :)"
