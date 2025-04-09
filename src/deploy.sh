@@ -4,11 +4,11 @@
 GPS_DEVICE="/dev/ttyUSB0"                       # Your GPS device
 AUDIO_DEVICE="sysdefault"                       # Audio input device (modify if necessary)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
-FILE_DURATION="300"                             # File duration in seconds (5 minutes)
+FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
 EXT_DIRECTORY="/media/external"                 # Path to external storage
 DATA_DIRECTORY="$EXT_DIRECTORY/data"            # Path to data directory
-TIME_LIMIT="3"                                  # Maximum time to wait for a GPS fix before recording
+TIME_LIMIT="120"                                # Maximum time to wait for a GPS fix before recording (seconds)
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
