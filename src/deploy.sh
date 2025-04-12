@@ -7,8 +7,7 @@ SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is stand
 FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
 EXT_DIRECTORY="/media/external"                 # Path to external storage
-DATA_DIRECTORY="$EXT_DIRECTORY/data"            # Path to data directory
-TIME_LIMIT="300"                                # Maximum time to wait for a GPS fix before recording (seconds)
+TIME_LIMIT="180"                                # Maximum time to wait for a GPS fix before recording (seconds)
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
@@ -26,7 +25,7 @@ echo "    AUDIO_DEVICE=$AUDIO_DEVICE"
 echo "    SAMPLE_RATE=$SAMPLE_RATE"
 echo "    ADC_GAIN=$ADC_GAIN"
 echo "    FILE_DURATION=$FILE_DURATION"
-echo "    DATA_DIRECTORY=$DATA_DIRECTORY"
+echo "    EXT_DIRECTORY=$EXT_DIRECTORY"
 echo "    TIME_LIMIT=$TIME_LIMIT"
 echo ""
 
@@ -39,9 +38,30 @@ else
     sudo mount -t exfat -o uid=hjohnson,gid=hjohnson /dev/sda1 $EXT_DIRECTORY
 fi
 
-# Create data directory
-echo "Creating output directory at: $DATA_DIRECTORY"
-sudo mkdir -p $DATA_DIRECTORY
+# Create a data directory
+prefix="$(date +'%Y-%m-%d')_" # prefix for data directory
+padding=2  # Number of digits in the folder name, e.g., 001, 002, etc.
+
+# Find the highest existing numbered folder
+cd $EXT_DIRECTORY
+max=0
+for dir in ${prefix}[0-9]*; do
+    if [[ -d "$dir" ]]; then
+        num=$(basename "$dir" | sed -E "s/^${prefix}0*([0-9]+)$/\1/")
+        if [[ "$num" =~ ^[0-9]+$ ]]; then
+            (( num > max )) && max=$num
+        fi
+    fi
+done
+
+# Increment and pad with zeros
+next=$((max + 1))
+padded=$(printf "%0${padding}d" "$next")
+
+# Create the new directory
+DATA_DIRECTORY="$EXT_DIRECTORY/${prefix}${padded}"
+sudo mkdir -p "$DATA_DIRECTORY"
+echo "Created directory: $DATA_DIRECTORY"
 echo ""
 
 # Set gain level
@@ -138,15 +158,16 @@ while true; do
     
     # Define filenames based on timestamp
     TIMESTAMP="$(date +'%Y-%m-%d_%H%M%S')"
-    GPS_FILE="$DATA_DIRECTORY/$CNT-$TIMESTAMP.gps"
-    LOG_FILE="$DATA_DIRECTORY/$CNT-$TIMESTAMP.log"
-    WAV_FILE="$DATA_DIRECTORY/$CNT-$TIMESTAMP.wav"
+    NUM=$(printf "%03d" "$CNT")
+    GPS_FILE="$DATA_DIRECTORY/$NUM-$TIMESTAMP.gps"
+    LOG_FILE="$DATA_DIRECTORY/$NUM-$TIMESTAMP.log"
+    WAV_FILE="$DATA_DIRECTORY/$NUM-$TIMESTAMP.wav"
     
     # create log file
     touch $LOG_FILE
 
     echo "## Log for files beginning at: $TIMESTAMP ##" >> "$LOG_FILE" 
-    echo "File number: $CNT" >> "$LOG_FILE" 
+    echo "File number: $NUM" >> "$LOG_FILE" 
     echo "" >> "$LOG_FILE"
     
     echo "Using the following parameters:" >> "$LOG_FILE" 
