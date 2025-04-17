@@ -39,7 +39,7 @@ else
 fi
 
 # Create a data directory
-prefix="$(date +'%Y-%m-%d')_" # prefix for data directory
+prefix="dep_" # prefix for data directory
 padding=2  # Number of digits in the folder name, e.g., 001, 002, etc.
 
 # Find the highest existing numbered folder
