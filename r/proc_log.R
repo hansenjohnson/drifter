@@ -4,7 +4,7 @@
 # input -------------------------------------------------------------------
 
 # log file directory
-idir = 'data/2025-04-17-ccb/'
+idir = 'tests/16-overnight/data/dep_01/'
 
 # setup -------------------------------------------------------------------
 
@@ -28,7 +28,7 @@ for(ii in seq_along(flist)){
   df$fname[ii] = gsub(pattern = ".log", replacement = "", x = basename(ifile))
   
   # extract voltage
-  tmp = gsub(pattern = "volt=", replacement = "", lg[14])
+  tmp = gsub(pattern = "volt=", replacement = "", lg[15])
   df$voltage[ii] = gsub(pattern = "V", replacement = "", tmp) %>% as.numeric()
   
 }
@@ -36,4 +36,5 @@ for(ii in seq_along(flist)){
 df$number = seq(1,nrow(df),1)
 
 ggplot(df, aes(x = number, y = voltage))+
-  geom_path()
+  geom_path()+
+  geom_point()
