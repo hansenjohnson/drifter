@@ -2,12 +2,10 @@
 Description=Drifter Deployment Startup Script
 
 [Service]
-ExecStart=/home/hjohnson/Drifter/deploy.sh
-StandardOutput=append:/home/hjohnson/Drifter/log.txt
-StandardError=append:/home/hjohnson/Drifter/log.txt
-WorkingDirectory=/home/hjohnson/Drifter/
+ExecStart=/home/hj/drifter/deploy.sh
+WorkingDirectory=/home/hj/drifter/
 Restart=always
-User=hjohnson
+User=hj
 
 [Install]
 WantedBy=multi-user.target

@@ -1,22 +1,26 @@
 #!/bin/bash
 
 # Configuration - Set your GPS device and file path here
-GPS_DEVICE="/dev/ttyUSB0"                       # Your GPS device
+GPS_DEVICE="/dev/serial0"                       # Your GPS device
 AUDIO_DEVICE="sysdefault"                       # Audio input device (modify if necessary)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
 FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="96"                                   # ADC preamp gain (dB)
-EXT_DIRECTORY="/media/external"                 # Path to external storage
-TIME_LIMIT="180"                                # Maximum time to wait for a GPS fix before recording (seconds)
+EXT_DIRECTORY="/home/hj/drifter/data/"          # Path to external storage
+TIME_LIMIT="30"                                 # Maximum time to wait for a GPS fix and time sync before starting to record (seconds)
+STARTUP_LOG="/home/hj/drifter/log.txt"          # Initial path to startup log file
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
 
+# write to startup log file
+exec >> $STARTUP_LOG 2>&1
+
 # Print parameters
 echo ""
-echo "#############################################"
-echo "## Drifter started at: $(date +'%Y-%m-%d %H:%M:%S') ##"
-echo "#############################################"
+echo "#################################################"
+echo "## Drifter started at: $(date +'%Y-%m-%d %H:%M:%S %Z') ##"
+echo "#################################################"
 
 echo ""
 echo "Using the following parameters:"
@@ -27,16 +31,18 @@ echo "    ADC_GAIN=$ADC_GAIN"
 echo "    FILE_DURATION=$FILE_DURATION"
 echo "    EXT_DIRECTORY=$EXT_DIRECTORY"
 echo "    TIME_LIMIT=$TIME_LIMIT"
+echo "    LOCAL_TIMEZONE=$(date +%Z)"
 echo ""
 
 # Check if the external drive is mounted
-if mount | grep -q $EXT_DIRECTORY; then
-    echo "External drive is mounted!"
-else
-    echo "External drive is not mounted. Mounting now..."
-    sudo mkdir -p $EXT_DIRECTORY
-    sudo mount -t exfat -o uid=hjohnson,gid=hjohnson /dev/sda1 $EXT_DIRECTORY
-fi
+#if mount | grep -q $EXT_DIRECTORY; then
+#    echo "External drive is mounted!"
+#else
+#    echo "External drive is not mounted. Mounting now..."
+#    sudo mkdir -p $EXT_DIRECTORY
+#    sudo mount -t exfat -o uid=hjohnson,gid=hjohnson /dev/sda1 $EXT_DIRECTORY
+#fi
+mkdir -p $EXT_DIRECTORY
 
 # Create a data directory
 prefix="dep_" # prefix for data directory
@@ -60,7 +66,7 @@ padded=$(printf "%0${padding}d" "$next")
 
 # Create the new directory
 DATA_DIRECTORY="$EXT_DIRECTORY/${prefix}${padded}"
-sudo mkdir -p "$DATA_DIRECTORY"
+mkdir -p "$DATA_DIRECTORY"
 echo "Created directory: $DATA_DIRECTORY"
 echo ""
 
@@ -108,12 +114,14 @@ while true; do
     GPS_MODE=$(gpspipe -w -n 4 -x 2 | grep -o '"mode":[0-9]*' | cut -d':' -f2)
     
     if [[ "$GPS_MODE" == "2" || "$GPS_MODE" == "3" ]]; then
-        echo "GPS fix obtained :)"
+        echo "GPS fix obtained! Time to fix: $ELAPSED_TIME s"
+        echo ""
         break
     fi
 
     if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
         echo "Time limit exceeded :( Starting to record without GPS..."
+        echo ""
         break
     fi
 
@@ -121,6 +129,9 @@ while true; do
     sleep 3
 
 done
+
+# Update the start time
+START_TIME=$(date +%s)
 
 echo "Waiting for chrony to sync time..."
 while true; do
@@ -136,16 +147,30 @@ while true; do
     
     # Check if leap status is normal
     if [ "$LEAP_STATUS" == "Normal" ]; then
-        echo "Chrony tracking activated :)"        
+        echo "Time synchronized! Time to sync: $ELAPSED_TIME s"     
+        echo ""
+
+        # Force a time sync with the GPS        
+        echo "Chrony time sources:"
+        chronyc sources
+        echo ""
+        echo "Synchronizing time with GPS..."
+        sudo chronyc makestep
+        echo ""
+        echo "Chrony time sync details:"
+        chronyc tracking
+        echo
+
         break
     fi
 
     if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
-        echo "Time limit exceeded :( Starting to record without GPS..."
+        echo "Time limit exceeded :( Starting to record without GPS-time sync..."
+        echo ""
         break
     fi
 
-    echo "Chrony is not activated yet, waiting..."
+    echo "No time sync yet, waiting..."
     sleep 3
 done
 
@@ -153,6 +178,15 @@ done
 echo ""
 echo "### Starting recording... ###"
 echo ""
+
+echo "#################"
+echo "### ERROR LOG ###"
+echo "#################"
+echo ""
+
+# Move startup log file
+mv "$STARTUP_LOG" "$DATA_DIRECTORY/log.txt"
+
 CNT=1
 while true; do
     
@@ -178,6 +212,7 @@ while true; do
     echo "    FILE_DURATION=$FILE_DURATION" >> "$LOG_FILE" 
     echo "    DATA_DIRECTORY=$DATA_DIRECTORY" >> "$LOG_FILE" 
     echo "    TIME_LIMIT=$TIME_LIMIT" >> "$LOG_FILE" 
+    echo "    LOCAL_TIMEZONE=$(date +%Z)" >> "$LOG_FILE" 
     echo "" >> "$LOG_FILE" 
 
     # Report system voltage
@@ -186,11 +221,14 @@ while true; do
     echo "" >> "$LOG_FILE" 
 
     # Force a time sync with the GPS
+    echo "Chrony time sources:" >> "$LOG_FILE"
+    chronyc sources >> "$LOG_FILE" 2>&1
+    echo "" >> "$LOG_FILE"    
     echo "Synchronizing time with GPS..." >> "$LOG_FILE"
     sudo chronyc makestep >> "$LOG_FILE" 2>&1
     echo "" >> "$LOG_FILE"
     echo "Chrony time sync details:" >> "$LOG_FILE"
-    sudo chronyc tracking >> "$LOG_FILE" 2>&1
+    chronyc tracking >> "$LOG_FILE" 2>&1
     echo "" >> "$LOG_FILE"
 
     # Record GPS data
