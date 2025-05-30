@@ -4,7 +4,7 @@
 # input -------------------------------------------------------------------
 
 # GPS file directory
-idir = '/Volumes/Drone1/Drifter 2025/2025-04-23/dep_02/'
+idir = 'tests/16-overnight/data/dep_01/'
 
 # plot map?
 plot_map = TRUE
@@ -16,7 +16,7 @@ library(tidyverse)
 library(leaflet)
 
 # fields associated with the $GPRMC NMEA0183 convention
-gprmc_fields = c("message", "utc", "pos_status", "lat","lat_dir","lon","lon_dir","speed_kts","track_true","date","mag_var","var_dir")
+gnrmc_fields = c("message", "utc", "pos_status", "lat","lat_dir","lon","lon_dir","speed_kts","track_true","date","unk1","unk2","unk3")
 
 # functions
 ddm2dd_lat = function(tmp){
@@ -45,9 +45,9 @@ flist = list.files(idir, pattern = '*.gps', full.names = T, recursive = T)
 OUT = vector("list", length = length(flist))
 for(ii in seq_along(OUT)){
   tmp = read_lines(flist[ii]) 
-  OUT[[ii]] = tmp[grepl(pattern = "GPRMC", x = tmp)] %>% 
+  OUT[[ii]] = tmp[grepl(pattern = "GNRMC", x = tmp)] %>% 
     as_tibble() %>%
-    separate_wider_delim(cols = "value", delim = ',', names = gprmc_fields)
+    separate_wider_delim(cols = "value", delim = ',', names = gnrmc_fields)
 }
 
 # flatten and format
