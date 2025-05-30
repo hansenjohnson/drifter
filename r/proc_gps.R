@@ -4,7 +4,7 @@
 # input -------------------------------------------------------------------
 
 # GPS file directory
-idir = 'tests/10-water/Data/'
+idir = '/Volumes/Drone1/Drifter 2025/2025-04-23/dep_02/'
 
 # plot map?
 plot_map = TRUE
@@ -39,7 +39,7 @@ ofile = paste0(idir,'processed_gps.csv')
 # process -----------------------------------------------------------------
 
 # list files
-flist = list.files(idir, pattern = '*.gps', full.names = T)
+flist = list.files(idir, pattern = '*.gps', full.names = T, recursive = T)
 
 # read in GPS data
 OUT = vector("list", length = length(flist))
