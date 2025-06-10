@@ -5,8 +5,8 @@ GPS_DEVICE="/dev/serial0"                       # Your GPS device
 AUDIO_DEVICE="sysdefault"                       # Audio input device (modify if necessary)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
 FILE_DURATION="300"                             # File duration (seconds)
-ADC_GAIN="96"                                   # ADC preamp gain (dB)
-EXT_DIRECTORY="/home/hj/drifter/data/"          # Path to external storage
+ADC_GAIN="48"                                   # ADC preamp gain (dB)
+EXT_DIRECTORY="/external/drifter/"              # Path to external storage
 TIME_LIMIT="30"                                 # Maximum time to wait for a GPS fix and time sync before starting to record (seconds)
 STARTUP_LOG="/home/hj/drifter/log.txt"          # Initial path to startup log file
 
@@ -35,14 +35,13 @@ echo "    LOCAL_TIMEZONE=$(date +%Z)"
 echo ""
 
 # Check if the external drive is mounted
-#if mount | grep -q $EXT_DIRECTORY; then
-#    echo "External drive is mounted!"
-#else
-#    echo "External drive is not mounted. Mounting now..."
-#    sudo mkdir -p $EXT_DIRECTORY
-#    sudo mount -t exfat -o uid=hjohnson,gid=hjohnson /dev/sda1 $EXT_DIRECTORY
-#fi
-mkdir -p $EXT_DIRECTORY
+if mount | grep -q $EXT_DIRECTORY; then
+    echo "External drive is mounted!"
+else
+    echo "External drive is not mounted. Mounting now..."
+    sudo mkdir -p $EXT_DIRECTORY
+    sudo mount -t exfat -o uid=hj,gid=hj /dev/sda1 $EXT_DIRECTORY
+fi
 
 # Create a data directory
 prefix="dep_" # prefix for data directory
