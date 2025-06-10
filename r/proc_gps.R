@@ -4,10 +4,13 @@
 # input -------------------------------------------------------------------
 
 # GPS file directory
-idir = 'tests/16-overnight/data/dep_01/'
+idir = '/Volumes/DRIFTER/dep_01/'
 
 # plot map?
 plot_map = TRUE
+
+# create csv of gps data?
+make_csv = FALSE
 
 # setup -------------------------------------------------------------------
 
@@ -59,7 +62,10 @@ gps = bind_rows(OUT) %>%
     speed_kts = as.numeric(speed_kts))
 
 # write csv
-write_csv(gps, file = ofile)
+if(make_csv){
+  write_csv(gps, file = ofile)
+}
+
 
 # plot quick map
 if(plot_map){
