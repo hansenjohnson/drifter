@@ -5,10 +5,10 @@ Overview of raspberry pi drifter setup
 This documents the hardware and software used to develop an open-source, low-cost, drifting recorder for passive acoustic monitoring during vessel surveys.
 
 ## Project structure
-`setup.md` - hardware and software setup instructions
-`src/deploy.sh` - main script that implements recording, gps-time sync, and logging
-`src/deploy.service` - script to add to Pi that runs src/deploy.sh at startup. On the Pi it is located in `/etc/systemd/system/deploy.service`. See `setup.md` for more information.
-`r` - various data processing utilities (for summarizing/analyzing results after deployment)
+`setup.md` - hardware and software setup instructions   
+`src/deploy.sh` - main script that implements recording, gps-time sync, and logging   
+`src/deploy.service` - script to add to Pi that runs src/deploy.sh at startup. On the Pi it is located in `/etc/systemd/system/deploy.service`. See `setup.md` for more information.  
+`r` - various data processing utilities (for summarizing/analyzing results after deployment)    
 
 ## Fixes / Modifications
 - Use stored clock on GPS hat at startup
