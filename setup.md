@@ -1,0 +1,287 @@
+# Drifter Setup
+Simple instructions for hardware and software setup of drifter
+
+## Hardware
+
+- Raspberry Pi 3
+- HiFiBerry ADC XLR (https://www.hifiberry.com/shop/boards/studio-adc/)
+- Adafruit Ultimate GPS hat (https://www.adafruit.com/product/2324)
+- External GPS antenna and adapter cable
+- HIT-96-MIN hydrophone w/ preamp and flying leads (https://www.hightechincusa.com/products/hydrophones/hti96min.html)
+
+## Hardware setup
+
+1. Place extended "stacky-type" GPIO header on Pi
+2. Plug in GPS hat (wtih standoffs) and solder GPIO pins
+3. Plug install clock battery
+4. Plug in audio board with standoffs
+5. Build spar buoy and electronics enclosure (instructions pending)
+6. Run hydrophone cable and connect to audio board
+
+## Software setup
+
+1. Download Raspberry Pi disk image and install onto microSD card 
+    - Follow instructions here (https://www.tomshardware.com/reviews/raspberry-pi-headless-setup-how-to,6028.html) for a headless installation, which allows connecting to the pie via ssh without needing to connect any peripherals (keyboard, mouse, monitor, etc)
+    - Set username to `hj` and pi name to `rpi3`
+
+2. Install the microSD in the pie and connect to power to boot
+
+3. SSH into the pie by typing "ssh hj@rpi3.local" and typing the password
+
+4. Update device drivers
+
+- Config file is located at: `/boot/firmware/config.txt`)
+- For audio hat, follow instructions here: https://www.hifiberry.com/docs/software/configuring-linux-3-18-x/
+  - Deactivate native sound cards:
+      - Comment out line `dtparam=audio=on`
+      - Change this line `dtoverlay=vc4-kms-v3d` to `dtoverlay=vc4-kms-v3d,noaudio`
+  - Add the line `dtoverlay=hifiberry-adc` (this is not documented)
+- For GPS hat, follow instructions here: https://austinsnerdythings.com/2021/04/19/microsecond-accurate-ntp-with-a-raspberry-pi-and-pps-gps/
+  - Add the following lines:
+    ```
+    # Activate PPS input
+    dtoverlay=pps-gpio,gpiopin=4
+    init_uart_baud=9600
+    enable_uart=1
+    ```
+  - Note that GPIO pin used here is 4 (not 18 as is said in the online tutorial)
+  
+The full config file is here:
+```
+# For more options and information see
+# http://rptl.io/configtxt
+# Some settings may impact device functionality. See link above for details
+
+# Uncomment some or all of these to enable the optional hardware interfaces
+#dtparam=i2c_arm=on
+#dtparam=i2s=on
+#dtparam=spi=on
+
+# Enable audio (loads snd_bcm2835)
+# dtparam=audio=on
+
+# Additional overlays and parameters are documented
+# /boot/firmware/overlays/README
+
+# Automatically load overlays for detected cameras
+camera_auto_detect=1
+
+# Automatically load overlays for detected DSI displays
+display_auto_detect=1
+
+# Automatically load initramfs files, if found
+auto_initramfs=1
+
+# Enable DRM VC4 V3D driver
+dtoverlay=vc4-kms-v3d,noaudio
+max_framebuffers=2
+
+# Don't have the firmware create an initial video= setting in cmdline.txt.
+# Use the kernel's default instead.
+disable_fw_kms_setup=1
+
+# Run in 64-bit mode
+arm_64bit=1
+
+# Disable compensation for displays with overscan
+disable_overscan=1
+
+# Run as fast as firmware / board allows
+arm_boost=1
+
+[cm4]
+# Enable host mode on the 2711 built-in XHCI USB controller.
+# This line should be removed if the legacy DWC2 controller is required
+# (e.g. for USB device mode) or if USB support is not required.
+otg_mode=1
+
+[cm5]
+dtoverlay=dwc2,dr_mode=host
+
+[all]
+
+# Activate HifiBerry Hat
+dtoverlay=hifiberry-adc
+
+# Activate PPS input
+dtoverlay=pps-gpio,gpiopin=4
+init_uart_baud=9600
+enable_uart=1
+```
+
+5. Test new sound card setup by reconnecting and entering the following: `arecord -l`. It should list the following:
+```
+hj@rpi3:~ $ arecord -l
+**** List of CAPTURE Hardware Devices ****
+card 0: sndrpihifiberry [snd_rpi_hifiberry_adc], device 0: HiFiBerry ADC HiFi pcm1863-aif-0 [HiFiBerry ADC HiFi pcm1863-aif-0]
+  Subdevices: 1/1
+  Subdevice #0: subdevice #0
+```
+
+6. Add GPS hat
+
+Follow along with instructions here to enable the serial data connection: https://learn.adafruit.com/adafruit-ultimate-gps-hat-for-raspberry-pi/pi-setup
+Enter this line to configure the input device: `stty -F /dev/serial0 raw 9600 cs8 clocal -cstopb`
+Print serial traffic with: `cat /dev/serial0`
+
+7. Download required software packages
+
+```
+sudo apt-get update
+sudo apt-get install gpsd gpsd-clients pps-tools chrony exfat-fuse exfatprogs
+```
+
+8. Set up GPSD config
+
+The following is the full GPSD config file
+`sudo nano /etc/default/gpsd`
+```
+# Devices gpsd should collect to at boot time.
+# They need to be read/writeable, either by user gpsd or the group dialout.
+DEVICES="/dev/ttyS0 /dev/pps0"
+
+# Start the gpsd daemon automatically at boot time
+START_DAEMON="true"
+
+# Other options you want to pass to gpsd
+GPSD_OPTIONS="-n"
+
+# Automatically hot add/remove USB GPS devices via gpsdctl
+USBAUTO="true"
+```
+
+Test with this with `cgps` or `gpsmon /dev/serial0`
+
+If this doesn't work, might need to stop gpsd and then start it again
+```
+sudo systemctl stop gpsd
+sudo systemctl stop gpsd.socket
+sudo gpsd /dev/serial0
+cgps
+```
+
+9. Set up CHRONY config
+
+`sudo nano /etc/chrony/chrony.conf`
+
+The following is the full chrony file:
+```
+# Welcome to the chrony configuration file. See chrony.conf(5) for more
+# information about usable directives.
+
+# Include configuration files found in /etc/chrony/conf.d.
+confdir /etc/chrony/conf.d
+
+# Use Debian vendor zone.
+pool 2.debian.pool.ntp.org iburst
+
+# Use time sources from DHCP.
+sourcedir /run/chrony-dhcp
+
+# Use NTP sources found in /etc/chrony/sources.d.
+sourcedir /etc/chrony/sources.d
+
+# This directive specify the location of the file containing ID/key pairs for
+# NTP authentication.
+keyfile /etc/chrony/chrony.keys
+
+# This directive specify the file into which chronyd will store the rate
+# information.
+driftfile /var/lib/chrony/chrony.drift
+
+# Save NTS keys and cookies.
+ntsdumpdir /var/lib/chrony
+
+# Uncomment the following line to turn logging on.
+#log tracking measurements statistics
+
+# Log files location.
+logdir /var/log/chrony
+
+# Stop bad estimates upsetting machine clock.
+maxupdateskew 100.0
+
+# This directive enables kernel synchronisation (every 11 minutes) of the
+# real-time clock. Note that it can't be used along with the 'rtcfile' directive.
+rtcsync
+
+# Step the system clock instead of slewing it if the adjustment is larger than
+# one second, but only in the first three clock updates.
+makestep 1 3
+
+# Get TAI-UTC offset and leap seconds from the system tz database.
+# This directive must be commented out when using time sources serving
+# leap-smeared time.
+leapsectz right/UTC
+
+# Add NMEA and PPS sources from GPS hat
+refclock SHM 0 refid NMEA offset 0.200
+refclock PPS /dev/pps0 refid PPS lock NMEA
+```
+
+Test that chrony is using pps signal as a time source
+`chronyc sources`
+```
+hj@rpi3:~ $ chronyc sources
+MS Name/IP address         Stratum Poll Reach LastRx Last sample               
+===============================================================================
+#x NMEA                          0   4   377     9   +179ms[ +179ms] +/- 3149us
+#* PPS                           0   4   377    11    +58ns[  +74ns] +/-  147ns
+^- 23.168.24.210                 2   6   377    12  +3450us[+3450us] +/-   42ms
+^- sushi.ruselabs.com            2   6   377    12  +1601us[+1601us] +/-   48ms
+^- 23.155.40.38                  1   6   377    15  -1566us[-1566us] +/-   28ms
+^- 104-167-215-195.ipv4.ber>     2   6   377    14  +4389us[+4389us] +/-   50ms
+^- 155.248.196.28                2   6   377    11   +558us[ +558us] +/-   65ms
+```
+
+10. Upload recording software
+
+Send deploy script to rpi
+`rsync -rtv ~/Projects/drifter/src/deploy.sh hj@rpi3.local:/home/hj/drifter/`
+
+Make executable
+`sudo chmod +x deploy.sh`
+
+Test as follows
+`sudo bash deploy.sh`
+
+11. Configure recording to start on boot
+
+Create service file
+`sudo nano /etc/systemd/system/deploy.service`
+
+Add the following:
+```
+[Unit]
+Description=Drifter Deployment Startup Script
+
+[Service]
+ExecStart=/home/hj/drifter/deploy.sh
+WorkingDirectory=/home/hj/drifter/
+Restart=always
+User=hj
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Enable this script as follows (run this after every modification):
+`sudo systemctl enable deploy.service`
+
+Test
+- Start recording using this job: `sudo systemctl start deploy.service`
+
+## SSH CONFIG
+
+### Remove 
+Remove ssh info saved in `~/.ssh/known_hosts`
+
+### Add
+To copy the SSH ID over to the pi and connect without a password, use: `ssh-copy-id hj@rpi3.local`
+
+## New WIFI
+
+  sudo nmcli connection add type wifi ifname wlan0 ssid "NEREID" password "Research1!" device wlan0 ipv4.method auto ipv6.method auto
+
+nmcli device wifi connect "NEREID" password "Research1!"
+nmcli device wifi connect <SSID> password <Secrete>
