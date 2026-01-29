@@ -4,7 +4,7 @@
 # input -------------------------------------------------------------------
 
 # GPS file directory
-idir = '/Volumes/DRIFTER/dep_01/'
+idir = '/Volumes/Navy Drone/Drifter 2025/GSL/2025-07-05-CWI-NEA/'
 
 # plot map?
 plot_map = TRUE
@@ -50,7 +50,7 @@ for(ii in seq_along(OUT)){
   tmp = read_lines(flist[ii]) 
   OUT[[ii]] = tmp[grepl(pattern = "GNRMC", x = tmp)] %>% 
     as_tibble() %>%
-    separate_wider_delim(cols = "value", delim = ',', names = gnrmc_fields)
+    separate_wider_delim(cols = "value", delim = ',', names = gnrmc_fields, too_few = "debug")
 }
 
 # flatten and format
