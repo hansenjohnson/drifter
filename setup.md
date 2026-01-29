@@ -281,7 +281,6 @@ To copy the SSH ID over to the pi and connect without a password, use: `ssh-copy
 
 ## New WIFI
 
-  sudo nmcli connection add type wifi ifname wlan0 ssid "NEREID" password "Research1!" device wlan0 ipv4.method auto ipv6.method auto
+`sudo nmcli connection add type wifi ifname wlan0 ssid "NEREID" password "Research1!" device wlan0 ipv4.method auto ipv6.method auto`
 
-nmcli device wifi connect "NEREID" password "Research1!"
-nmcli device wifi connect <SSID> password <Secrete>
+`nmcli device wifi connect "NEREID" password "Research1!"``
