@@ -6,14 +6,13 @@ Simple instructions for hardware and software setup of drifter
 - Raspberry Pi 3
 - HiFiBerry ADC XLR (https://www.hifiberry.com/shop/boards/studio-adc/)
 - Adafruit Ultimate GPS hat (https://www.adafruit.com/product/2324)
-- External GPS antenna and adapter cable
 - HIT-96-MIN hydrophone w/ preamp and flying leads (https://www.hightechincusa.com/products/hydrophones/hti96min.html)
 
 ## Hardware setup
 
 1. Place extended "stacky-type" GPIO header on Pi
-2. Plug in GPS hat (wtih standoffs) and solder GPIO pins
-3. Plug install clock battery
+2. Plug in GPS hat (with standoffs) and solder GPIO pins
+3. Install clock battery
 4. Plug in audio board with standoffs
 5. Build spar buoy and electronics enclosure (instructions pending)
 6. Run hydrophone cable and connect to audio board
@@ -270,17 +269,3 @@ Enable this script as follows (run this after every modification):
 
 Test
 - Start recording using this job: `sudo systemctl start deploy.service`
-
-## SSH CONFIG
-
-### Remove 
-Remove ssh info saved in `~/.ssh/known_hosts`
-
-### Add
-To copy the SSH ID over to the pi and connect without a password, use: `ssh-copy-id hj@rpi3.local`
-
-## New WIFI
-
-`sudo nmcli connection add type wifi ifname wlan0 ssid "NEREID" password "Research1!" device wlan0 ipv4.method auto ipv6.method auto`
-
-`nmcli device wifi connect "NEREID" password "Research1!"``
