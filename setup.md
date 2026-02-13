@@ -1,11 +1,12 @@
 # Drifter Setup
 Simple instructions for hardware and software setup of drifter
 
-## Hardware
+## Electronics parts list
 
 - Raspberry Pi 3 with micro SD card
 - HiFiBerry ADC XLR (https://www.hifiberry.com/shop/boards/studio-adc/)
 - Adafruit Ultimate GPS hat with clock battery (https://www.adafruit.com/product/2324)
+- GPIO stacking header pins (https://www.adafruit.com/product/2223)
 - HIT-96-MIN hydrophone with 30' cable, XLR connector, preamp and flying leads (https://www.hightechincusa.com/products/hydrophones/hti96min.html)
 - SPOT Trace satellite tracker (https://www.findmespot.com/en-us/products-services/spot-trace)
 - USB hard drive (https://www.sandisk.com/products/usb-flash-drives/sandisk-ultra-fit-usb-3-1)
@@ -13,7 +14,7 @@ Simple instructions for hardware and software setup of drifter
 - USB A to micro USB cable
 - 9v battery
 
-## Hardware setup
+## Electronics setup
 
 1. Place extended "stacky-type" GPIO header on Pi
 2. Plug in GPS hat (with standoffs) and solder GPIO pins
@@ -21,6 +22,45 @@ Simple instructions for hardware and software setup of drifter
 4. Plug in audio board with standoffs
 5. Build spar buoy and electronics enclosure (instructions pending)
 6. Run hydrophone cable and connect to audio board
+
+## Float parts list
+
+- 5' of 1" schedule 80 PVC pipe
+- 2 x 45 degree 1" schedule 80 PVC pipe connectors
+- 1 x 1" schedule 80 PVC pipe cap
+- 1 x 4" to 2" schedule 40 PVC reducer
+- 1 x 2" to 1" schedule 40 PVC bushing
+- 1 x 2" to 3/4 NPT threaded schedule 40 PVC bushing
+- 1 x 3/4 NPT cable gland with strain relief
+- 1 x 3/4 NPT cable gland
+- 1 x 1170 Pelican Case 
+- 2 x mounting brackets
+- 2 x lobster trap weights
+- 1 x 7x16" lobster trap foam float
+- 2 x 63mm hose clamps
+- 1 x 51mm hose clamp
+- 6 x 12 sheet of 3/16" thick HDPE plastic board (for mounting electronics)
+- 8 x 1/4" #8 stainless screws and washers
+- 4 x 2.5" 10-32 stainless bolts, lock nuts and fender washers
+- 2' of 1/16" stainless wire
+- 2' of velcro straps
+- 3M 4000 UV caulking
+- PVC primer and heavy-duty glue
+- high-vis paint and reflective tape
+
+## Float setup
+
+Instructions coming soon!
+
+## Tools
+
+- soldering iron
+- hand drill
+- drill bits
+- hole saw
+- hack saw
+- adjustable wrench
+- rasp/file
 
 ## Software setup
 
