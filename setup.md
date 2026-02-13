@@ -3,10 +3,15 @@ Simple instructions for hardware and software setup of drifter
 
 ## Hardware
 
-- Raspberry Pi 3
+- Raspberry Pi 3 with micro SD card
 - HiFiBerry ADC XLR (https://www.hifiberry.com/shop/boards/studio-adc/)
-- Adafruit Ultimate GPS hat (https://www.adafruit.com/product/2324)
-- HIT-96-MIN hydrophone w/ preamp and flying leads (https://www.hightechincusa.com/products/hydrophones/hti96min.html)
+- Adafruit Ultimate GPS hat with clock battery (https://www.adafruit.com/product/2324)
+- HIT-96-MIN hydrophone with 30' cable, XLR connector, preamp and flying leads (https://www.hightechincusa.com/products/hydrophones/hti96min.html)
+- SPOT Trace satellite tracker (https://www.findmespot.com/en-us/products-services/spot-trace)
+- USB hard drive (https://www.sandisk.com/products/usb-flash-drives/sandisk-ultra-fit-usb-3-1)
+- USB power bank (https://www.bestbuy.com/product/anker-power-bank-20000mah-20w-1-port-black/JJ8586VX3Q)
+- USB A to micro USB cable
+- 9v battery
 
 ## Hardware setup
 
@@ -27,7 +32,7 @@ Simple instructions for hardware and software setup of drifter
 
 3. SSH into the pie by typing "ssh hj@rpi3.local" and typing the password
 
-4. Update device drivers
+4. Configure audio device drivers
 
 - Config file is located at: `/boot/firmware/config.txt`)
 - For audio hat, follow instructions here: https://www.hifiberry.com/docs/software/configuring-linux-3-18-x/
@@ -117,7 +122,7 @@ card 0: sndrpihifiberry [snd_rpi_hifiberry_adc], device 0: HiFiBerry ADC HiFi pc
   Subdevice #0: subdevice #0
 ```
 
-6. Add GPS hat
+6. Configure GPS hat
 
 Follow along with instructions here to enable the serial data connection: https://learn.adafruit.com/adafruit-ultimate-gps-hat-for-raspberry-pi/pi-setup
 Enter this line to configure the input device: `stty -F /dev/serial0 raw 9600 cs8 clocal -cstopb`
