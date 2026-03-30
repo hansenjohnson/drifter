@@ -3,7 +3,7 @@ Simple instructions for hardware and software setup of drifter
 
 ## Electronics parts list
 
-- Raspberry Pi 3 with micro SD card
+- Raspberry Pi 3B+ with 64 GB micro SD card
 - HiFiBerry ADC XLR (https://www.hifiberry.com/shop/boards/studio-adc/)
 - Adafruit Ultimate GPS hat with clock battery (https://www.adafruit.com/product/2324)
 - GPIO stacking header pins (https://www.adafruit.com/product/2223)
@@ -65,31 +65,41 @@ Instructions coming soon!
 ## Software setup
 
 1. Download Raspberry Pi disk image and install onto microSD card 
-    - Follow instructions here (https://www.tomshardware.com/reviews/raspberry-pi-headless-setup-how-to,6028.html) for a headless installation, which allows connecting to the pie via ssh without needing to connect any peripherals (keyboard, mouse, monitor, etc)
-    - Set username to `hj` and pi name to `rpi3`
+    - Use Raspberry Pi OS Lite (64-bit) (A port of Debian Trixie with no desktop environment)
+    - Set username to `admin` and password to `Research1!` 
+    - Set pi name to correspond to drifter number (`drifter2`)
+    - Set time zone to UTC
+    - Allow SSH (wtih password) and add wifi network info
 
-2. Install the microSD in the pie and connect to power to boot
+2. Install the microSD in the pie and connect to power to boot. Format external hard drive to exfat.
 
-3. SSH into the pie by typing "ssh hj@rpi3.local" and typing the password
+3. SSH into the pie by typing "ssh admin@drifter2.local" and typing the password
 
-4. Configure audio device drivers
+4. Configure device drivers by updating `/boot/firmware/config.txt`
 
-- Config file is located at: `/boot/firmware/config.txt`)
-- For audio hat, follow instructions here: https://www.hifiberry.com/docs/software/configuring-linux-3-18-x/
-  - Deactivate native sound cards:
-      - Comment out line `dtparam=audio=on`
-      - Change this line `dtoverlay=vc4-kms-v3d` to `dtoverlay=vc4-kms-v3d,noaudio`
-  - Add the line `dtoverlay=hifiberry-adc` (this is not documented)
-- For GPS hat, follow instructions here: https://austinsnerdythings.com/2021/04/19/microsecond-accurate-ntp-with-a-raspberry-pi-and-pps-gps/
-  - Add the following lines:
-    ```
-    # Activate PPS input
-    dtoverlay=pps-gpio,gpiopin=4
-    init_uart_baud=9600
-    enable_uart=1
-    ```
+Open the file with `sudo nano /boot/firmware/config.txt`
+
+- Deactivate native sound cards:
+    - Comment out line `dtparam=audio=on`
+    - Change this line `dtoverlay=vc4-kms-v3d` to `dtoverlay=vc4-kms-v3d,noaudio`
+    - More instructions here: https://www.hifiberry.com/docs/software/configuring-linux-3-18-x/
+
+- Add new devices (add the following at the bottom)
+  - More instructions here: https://austinsnerdythings.com/2021/04/19/microsecond-accurate-ntp-with-a-raspberry-pi-and-pps-gps/
   - Note that GPIO pin used here is 4 (not 18 as is said in the online tutorial)
-  
+
+```
+# Activate HifiBerry Hat
+dtoverlay=hifiberry-adc
+
+# Activate PPS input
+dtoverlay=pps-gpio,gpiopin=4
+init_uart_baud=9600
+enable_uart=1
+```
+ 
+ - Reboot 
+
 The full config file is here:
 ```
 # For more options and information see
@@ -164,9 +174,16 @@ card 0: sndrpihifiberry [snd_rpi_hifiberry_adc], device 0: HiFiBerry ADC HiFi pc
 
 6. Configure GPS hat
 
-Follow along with instructions here to enable the serial data connection: https://learn.adafruit.com/adafruit-ultimate-gps-hat-for-raspberry-pi/pi-setup
-Enter this line to configure the input device: `stty -F /dev/serial0 raw 9600 cs8 clocal -cstopb`
-Print serial traffic with: `cat /dev/serial0`
+
+Do this programmatically as follows:
+```
+sudo raspi-config nonint do_serial_cons 1
+sudo reboot
+```
+
+Or do this using the GUI by following the instructions here: https://learn.adafruit.com/adafruit-ultimate-gps-hat-for-raspberry-pi/pi-setup
+  Enter this line to configure the input device: `stty -F /dev/serial0 raw 9600 cs8 clocal -cstopb`
+  Print serial traffic with: `cat /dev/serial0`
 
 7. Download required software packages
 
@@ -177,8 +194,9 @@ sudo apt-get install gpsd gpsd-clients pps-tools chrony exfat-fuse exfatprogs
 
 8. Set up GPSD config
 
-The following is the full GPSD config file
-`sudo nano /etc/default/gpsd`
+Open this file with `sudo nano /etc/default/gpsd`
+
+Update to match:
 ```
 # Devices gpsd should collect to at boot time.
 # They need to be read/writeable, either by user gpsd or the group dialout.
@@ -206,9 +224,9 @@ cgps
 
 9. Set up CHRONY config
 
-`sudo nano /etc/chrony/chrony.conf`
+Open this file with `sudo nano /etc/chrony/chrony.conf`
 
-The following is the full chrony file:
+Update to match:
 ```
 # Welcome to the chrony configuration file. See chrony.conf(5) for more
 # information about usable directives.
@@ -280,10 +298,13 @@ MS Name/IP address         Stratum Poll Reach LastRx Last sample
 
 10. Upload recording software
 
-Send deploy script to rpi
-`rsync -rtv ~/Projects/drifter/src/deploy.sh hj@rpi3.local:/home/hj/drifter/`
+Make a drifter folder (on pi)
+`mkdir /home/admin/drifter/`
 
-Make executable
+Send deploy script to rpi (on laptop)
+`rsync -rtv ~/Projects/drifter/src/deploy.sh admin@drifter2.local:/home/admin/drifter/`
+
+Make executable (on pi)
 `sudo chmod +x deploy.sh`
 
 Test as follows
@@ -300,10 +321,10 @@ Add the following:
 Description=Drifter Deployment Startup Script
 
 [Service]
-ExecStart=/home/hj/drifter/deploy.sh
-WorkingDirectory=/home/hj/drifter/
+ExecStart=/home/admin/drifter/deploy.sh
+WorkingDirectory=/home/admin/drifter/
 Restart=always
-User=hj
+User=admin
 
 [Install]
 WantedBy=multi-user.target
@@ -314,3 +335,4 @@ Enable this script as follows (run this after every modification):
 
 Test
 - Start recording using this job: `sudo systemctl start deploy.service`
+- Reboot the Pi and confirm recording starts automatically
