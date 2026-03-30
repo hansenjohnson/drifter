@@ -8,7 +8,7 @@ FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="48"                                   # ADC preamp gain (dB)
 EXT_DIRECTORY="/external/drifter/"              # Path to external storage
 TIME_LIMIT="30"                                 # Maximum time to wait for a GPS fix and time sync before starting to record (seconds)
-STARTUP_LOG="/home/hj/drifter/log.txt"          # Initial path to startup log file
+STARTUP_LOG="/home/admin/drifter/log.txt"          # Initial path to startup log file
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3 
@@ -40,7 +40,7 @@ if mount | grep -q $EXT_DIRECTORY; then
 else
     echo "External drive is not mounted. Mounting now..."
     sudo mkdir -p $EXT_DIRECTORY
-    sudo mount -t exfat -o uid=hj,gid=hj /dev/sda1 $EXT_DIRECTORY
+    sudo mount -t exfat -o uid=admin,gid=admin /dev/sda1 $EXT_DIRECTORY
 fi
 
 # Create a data directory
