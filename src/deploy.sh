@@ -1,6 +1,7 @@
 #!/bin/bash
 
 # Configuration - Set your GPS device and file path here
+UNIT_ID="1"                                     # The ID of the drifter
 GPS_DEVICE="/dev/serial0"                       # Your GPS device
 AUDIO_DEVICE="sysdefault"                       # Audio input device (modify if necessary)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
@@ -24,6 +25,7 @@ echo "#################################################"
 
 echo ""
 echo "Using the following parameters:"
+echo "    UNIT_ID=$UNIT_ID"
 echo "    GPS_DEVICE=$GPS_DEVICE"
 echo "    AUDIO_DEVICE=$AUDIO_DEVICE"
 echo "    SAMPLE_RATE=$SAMPLE_RATE"
@@ -192,9 +194,9 @@ while true; do
     # Define filenames based on timestamp
     TIMESTAMP="$(date +'%Y-%m-%d_%H%M%S')"
     NUM=$(printf "%03d" "$CNT")
-    GPS_FILE="$DATA_DIRECTORY/$NUM-$TIMESTAMP.gps"
-    LOG_FILE="$DATA_DIRECTORY/$NUM-$TIMESTAMP.log"
-    WAV_FILE="$DATA_DIRECTORY/$NUM-$TIMESTAMP.wav"
+    GPS_FILE="$DATA_DIRECTORY/$NUM-UNIT$UNIT_ID-$TIMESTAMP.gps"
+    LOG_FILE="$DATA_DIRECTORY/$NUM-UNIT$UNIT_ID-$TIMESTAMP.log"
+    WAV_FILE="$DATA_DIRECTORY/$NUM-UNIT$UNIT_ID-$TIMESTAMP.wav"
     
     # create log file
     touch $LOG_FILE
@@ -204,6 +206,7 @@ while true; do
     echo "" >> "$LOG_FILE"
     
     echo "Using the following parameters:" >> "$LOG_FILE" 
+    echo "    UNIT_ID=$UNIT_ID" >> "$LOG_FILE" 
     echo "    GPS_DEVICE=$GPS_DEVICE" >> "$LOG_FILE" 
     echo "    AUDIO_DEVICE=$AUDIO_DEVICE" >> "$LOG_FILE" 
     echo "    SAMPLE_RATE=$SAMPLE_RATE" >> "$LOG_FILE" 
