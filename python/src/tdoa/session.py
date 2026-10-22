@@ -1,0 +1,149 @@
+"""A set of loaded recordings with cached clocks and GPS tracks, for interactive viewing.
+
+All times are GPS time in POSIX seconds. Per-unit display offsets (seconds) can be
+added to shift one buoy's audio relative to the others when aligning by eye.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from .io import GpsInfo, Recording
+from .timing import FileClock, carried_offsets, file_clock
+
+
+@dataclass
+class Track:
+    t: np.ndarray
+    lat: np.ndarray
+    lon: np.ndarray
+
+
+class Session:
+    def __init__(self, recordings: list[Recording] | None = None, clock_method: str = "mtime"):
+        self.recordings: list[Recording] = []
+        self.clock_method = clock_method
+        self.offsets: dict[str, float] = {}
+        self._clocks: dict[tuple[Recording, str], FileClock | None] = {}
+        self._gps: dict[Recording, GpsInfo] = {}
+        self._tracks: dict[str, Track] = {}
+        self._carried: dict[Recording, float] | None = None
+        if recordings:
+            self.add(recordings)
+
+    # --- contents --------------------------------------------------------------
+
+    def add(self, recordings: list[Recording]) -> None:
+        have = set(self.recordings)
+        self.recordings += [r for r in recordings if r not in have]
+        self.recordings.sort(key=lambda r: (r.unit, r.number))
+        self._tracks.clear()
+        self._clocks.clear()
+        self._carried = None
+
+    def clear(self) -> None:
+        self.recordings = []
+        self.offsets.clear()
+        self._clocks.clear()
+        self._gps.clear()
+        self._tracks.clear()
+        self._carried = None
+
+    def by_stem(self, stem: str) -> Recording | None:
+        return next((r for r in self.recordings if r.stem == stem), None)
+
+    @property
+    def units(self) -> list[str]:
+        return sorted({r.unit for r in self.recordings}, key=lambda u: (len(u), u))
+
+    def unit_recordings(self, unit: str) -> list[Recording]:
+        return [r for r in self.recordings if r.unit == unit]
+
+    # --- timing ----------------------------------------------------------------
+
+    def clock(self, rec: Recording) -> FileClock | None:
+        key = (rec, self.clock_method)
+        if key not in self._clocks:
+            try:
+                self._clocks[key] = (file_clock(rec, self.clock_method, gps=self.gps(rec),
+                                                carried_offset=self.carried_offsets().get(rec))
+                                     if rec.has_audio else None)
+            except (OSError, ValueError):
+                self._clocks[key] = None
+        return self._clocks[key]
+
+    def carried_offsets(self) -> dict[Recording, float]:
+        if self._carried is None:
+            self._carried = carried_offsets(self.recordings, self._gps)
+        return self._carried
+
+    def span(self, recs: list[Recording] | None = None) -> tuple[float, float] | None:
+        """GPS time covered by the given (default: all) recordings' audio."""
+        cs = [c for c in (self.clock(r) for r in (recs or self.recordings)) if c]
+        return (min(c.t0 for c in cs), max(c.t_end for c in cs)) if cs else None
+
+    def read_window(self, unit: str, t0: float, t1: float, fs_out: float | None = None) -> tuple[np.ndarray, float]:
+        """Audio for one unit between GPS times t0 and t1, with the unit's offset applied.
+
+        Returns (samples, fs). Samples follow the nominal sample rate on a regular grid
+        starting at t0; gaps with no recording are zero.
+        """
+        off = self.offsets.get(unit, 0.0)
+        out, fs = None, None
+        for rec in self.unit_recordings(unit):
+            c = self.clock(rec)
+            if c is None or c.t_end + off < t0 or c.t0 + off > t1:
+                continue
+            if out is None:
+                fs = round(c.fs)
+                out = np.zeros(int(round((t1 - t0) * fs)), dtype=np.float32)
+            s0 = int(np.floor(c.sample(t0 - off)))
+            s1 = int(np.ceil(c.sample(t1 - off)))
+            s0c, s1c = max(0, s0), min(c.n_frames, s1)
+            if s1c <= s0c:
+                continue
+            x, _ = rec.read(s0c, s1c)
+            i = int(round((float(c.time(s0c)) + off - t0) * fs))
+            j0, j1 = max(0, i), min(out.size, i + x.size)
+            if j1 > j0:
+                out[j0:j1] = x[j0 - i:j1 - i]
+        if out is None:
+            return np.zeros(0, dtype=np.float32), 0.0
+        return out, float(fs)
+
+    # --- positions -------------------------------------------------------------
+
+    def gps(self, rec: Recording) -> GpsInfo:
+        if rec not in self._gps:
+            self._gps[rec] = rec.gps()
+        return self._gps[rec]
+
+    def track(self, unit: str) -> Track:
+        if unit not in self._tracks:
+            parts = [self.gps(r) for r in self.unit_recordings(unit)]
+            t = np.concatenate([g.fix_t for g in parts]) if parts else np.zeros(0)
+            lat = np.concatenate([g.fix_lat for g in parts]) if parts else np.zeros(0)
+            lon = np.concatenate([g.fix_lon for g in parts]) if parts else np.zeros(0)
+            order = np.argsort(t, kind="stable")
+            self._tracks[unit] = Track(t[order], lat[order], lon[order])
+        return self._tracks[unit]
+
+    def position(self, unit: str, t: float, max_gap_s: float = 30.0) -> tuple[float, float] | None:
+        """(lat, lon) of a unit at GPS time t, or None if there is no fix within max_gap_s."""
+        tr = self.track(unit)
+        if tr.t.size == 0:
+            return None
+        i = np.searchsorted(tr.t, t)
+        near = min(abs(tr.t[min(i, tr.t.size - 1)] - t), abs(tr.t[max(i - 1, 0)] - t))
+        if near > max_gap_s:
+            return None
+        return float(np.interp(t, tr.t, tr.lat)), float(np.interp(t, tr.t, tr.lon))
+
+
+def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
+    """Great-circle distance between (lat, lon) points in metres."""
+    la1, lo1, la2, lo2 = map(np.radians, (*a, *b))
+    h = np.sin((la2 - la1) / 2) ** 2 + np.cos(la1) * np.cos(la2) * np.sin((lo2 - lo1) / 2) ** 2
+    return float(2 * 6371008.8 * np.arcsin(np.sqrt(h)))

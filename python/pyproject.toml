@@ -1,0 +1,35 @@
+[project]
+name = "tdoa"
+version = "0.1.0"
+description = "Call detection and TDOA localization for drifter hydrophone buoys"
+readme = "README.md"
+authors = [
+    { name = "maland16", email = "accounts@devinmalanaphy.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.5.4",
+    "scipy>=1.18.1",
+    "soundfile>=0.14.0",
+]
+
+[project.scripts]
+tdoa-detect = "tdoa.cli:main"
+tdoa-gui = "tdoa.gui.app:main"
+
+[project.optional-dependencies]
+gui = [
+    "pyqtgraph>=0.14.0",
+    "pyside6-addons>=6.12.0",
+    "pyside6-essentials>=6.12.0",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+]
