@@ -24,7 +24,7 @@ uv run --extra gui tdoa-gui [DEPLOYMENT_FOLDER]
 ```
 uv run tdoa-detect ~/Documents/2026-04-20 -o detections.csv --plots plots/
 ```
-Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--kinds upcall`, `--upcall-threshold 6`, `--transient-threshold 15`, `--clock mtime|gpsd|name`, `-j 8`.
+Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--kinds upcall`, `--upcall-threshold 6`, `--transient-threshold 15`, `--clock best|pps-audio|alsa-ts|mtime|gpsd|name`, `-j 8`.
 
 `--plots` writes a whole-file spectrogram per recording with detection boxes, and a grid of zoomed snippets for each file containing upcalls (dashed line = refined onset). Use these to tune thresholds.
 
@@ -46,12 +46,18 @@ Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--ki
   - `detect_upcalls`: spectrogram correlation against a bank of upsweep kernels (Mellinger & Clark 2000) on audio decimated to 2205 Hz, then contour tracing with sweep and linearity checks to reject flat tones and broadband knocks.
   - `detect_transients`: band energy above a rolling noise floor, with hysteresis.
   - Both refine an `onset` at the full sample rate with a causal filter (synthetic knocks: ~0.1 ms error). Onsets of tonal calls are fuzzy (tens of ms) because calls fade in, so call TDOAs should come from cross-correlating the calls, not from differencing onsets.
-- `timing.py`: maps sample index to GPS time per file. See its docstring.
+- `timing.py`: maps sample index to GPS time per file (see Timing below); `ppsdetect.py` finds PPS edges recorded on channel 2.
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
 
-## Timing caveat
-The audio carries no timing reference, so the GPS time of each file's first sample is inferred from metadata (file mtime at the end of recording, gpsd start time, or file name). Each is converted to GPS time using the PPS records in the `.gps` file, and the sample rate is corrected by chrony's measured oscillator error. On the 2026-04-20 data the two best anchors disagree by 200-480 ms, which is far from the ~1 ms needed for TDOA (1 ms is about 1.5 m of range difference). Sample indices in the output are exact, so detections remain valid when the timing is improved.
+## Timing
+Each file's samples are mapped to GPS time by a linear clock (`tdoa.timing.FileClock`: time of sample 0 plus the true sample rate). `--clock best` (the default, also in the GUI) uses the most accurate source available for each file:
+
+| method | needs | accuracy |
+|---|---|---|
+| `pps-audio` | GPS PPS wired into ADC input 2 (`CHANNELS=2`, see setup.md) | ~1 µs (synthetic test) |
+| `alsa-ts` | `.tim` sidecar from `src/recorder.py`, plus PPS records in the `.gps` file | ~1 µs on synthetic data with 50 µs timestamp jitter; real-world figure to be measured on a Pi |
+| `mtime`, `gpsd`, `name` | metadata only (recordings made with the old arecord loop) | 50 ms – 1 s; on 2026-04-20 the anchors disagreed by 200–480 ms |
+
+Older recordings only have the metadata anchors, which are far from the ~1 ms needed for TDOA (1 ms is about 1.5 m of range difference). Sample indices in the output are exact, so detections remain valid whatever clock is used.
 
 The Pi has no RTC, so each unit boots with a stale clock (on 2026-04-20, ~22 days slow) until the GPS sets it. Files recorded before then are named with the stale date (e.g. `001-UNIT1-2026-03-29_...`) and have no PPS records; `timing.carried_offsets()` re-times them using the clock error logged in the first PPS record of the unit's next file (`clock_method` ends in `+carried`).
-
-A proposed fix is to record PPS into the second channel of the stereo HiFiBerry ADC (`arecord -c 2`) through a suitable attenuator, giving a sample-accurate GPS mark every second.

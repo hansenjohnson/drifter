@@ -28,7 +28,7 @@ class Config:
     kinds: tuple[str, ...] = ("upcall", "transient")
     upcall: UpcallParams = field(default_factory=UpcallParams)
     transient: TransientParams = field(default_factory=TransientParams)
-    clock_method: str = "mtime"
+    clock_method: str = "best"
 
 
 def iso(t: float) -> str:

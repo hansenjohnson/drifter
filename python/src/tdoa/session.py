@@ -22,7 +22,7 @@ class Track:
 
 
 class Session:
-    def __init__(self, recordings: list[Recording] | None = None, clock_method: str = "mtime"):
+    def __init__(self, recordings: list[Recording] | None = None, clock_method: str = "best"):
         self.recordings: list[Recording] = []
         self.clock_method = clock_method
         self.offsets: dict[str, float] = {}

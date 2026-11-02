@@ -18,10 +18,19 @@ Simple instructions for hardware and software setup of drifter
 
 1. Place extended "stacky-type" GPIO header on Pi
 2. Plug in GPS hat (with standoffs) and solder GPIO pins
-3. Install clock battery
+3. Install clock battery (CR1220 in the GPS hat). This keeps the GPS almanac so it gets a fix in seconds rather than up to an hour; it does not set the Pi's clock, which boots with a stale time until the GPS sets it.
 4. Plug in audio board with standoffs
 5. Build spar buoy and electronics enclosure (instructions pending)
-6. Run hydrophone cable and connect to audio board
+6. Run hydrophone cable and connect to audio board (input 1 / left channel)
+7. Optional but recommended for localization: wire PPS into audio input 2 (see below)
+
+### PPS into the audio (input 2)
+Recording the GPS pulse-per-second alongside the hydrophone gives a GPS time mark every second inside the audio itself, accurate to a fraction of a sample (~20 µs) and immune to software latency. Both inputs share the ADC's filters, so the PPS edge times the hydrophone samples directly.
+
+- First confirm the audio board's second input is free and can take an unbalanced line-level signal (check the HiFiBerry documentation for the exact board in use).
+- Tap the PPS signal from the GPS hat (the net wired to GPIO4; 3.3 V, ~100 ms pulse once per second) and feed it to input 2 through a resistive divider: 10 kΩ in series, 100 Ω to ground (≈33 mV peak). Ground to the input's signal ground.
+- Set `CHANNELS="2"` and `PPS_GAIN="0"` in `deploy.sh`. Adjust the divider or `PPS_GAIN` so the pulse edge peaks around -30 dBFS in channel 2.
+- Bench test for crosstalk: record with the hydrophone gain at its deployment setting and look for a 1 Hz click in channel 1. If present, lower the PPS level or add a small capacitor across the 100 Ω resistor to soften the edge.
 
 ## Float parts list
 
@@ -189,7 +198,12 @@ Or do this using the GUI by following the instructions here: https://learn.adafr
 
 ```
 sudo apt-get update
-sudo apt-get install gpsd gpsd-clients pps-tools chrony exfat-fuse exfatprogs
+sudo apt-get install gpsd gpsd-clients pps-tools chrony exfat-fuse exfatprogs python3-alsaaudio
+```
+
+`recorder.py` needs python3-alsaaudio 0.10 or later (for timestamps). Check with:
+```
+python3 -c "import alsaaudio; print(alsaaudio.PCM.htimestamp)"
 ```
 
 8. Set up GPSD config
@@ -277,9 +291,13 @@ makestep 1 3
 leapsectz right/UTC
 
 # Add NMEA and PPS sources from GPS hat
-refclock SHM 0 refid NMEA offset 0.200
-refclock PPS /dev/pps0 refid PPS lock NMEA
+refclock SHM 0 refid NMEA offset 0.29 delay 0.2 noselect
+refclock PPS /dev/pps0 refid PPS lock NMEA prefer
 ```
+
+NMEA sentences arrive ~0.29 s after the second they describe (measured from the gpsd `TOFF` records in the .gps files), so NMEA is only used to number the PPS pulses (`noselect`) and PPS alone disciplines the clock. With the old `offset 0.200`, NMEA and PPS disagreed by ~90 ms and chrony rejected both (`#x`), so the clock never synchronised.
+
+A synchronised Pi shows `#*` next to PPS (NMEA shows `#?` or `#-`), and `chronyc tracking` reports `Leap status : Normal` with a system time offset of a few microseconds. Allow a few minutes after the first GPS fix.
 
 Test that chrony is using pps signal as a time source
 `chronyc sources`
@@ -302,10 +320,10 @@ Make a drifter folder (on pi)
 `mkdir /home/admin/drifter/`
 
 Send deploy script to rpi (on laptop)
-`rsync -rtv ~/Projects/drifter/src/deploy.sh admin@drifter2.local:/home/admin/drifter/`
+`rsync -rtv ~/Projects/drifter/src/deploy.sh ~/Projects/drifter/src/recorder.py admin@drifter2.local:/home/admin/drifter/`
 
 Make executable (on pi)
-`sudo chmod +x deploy.sh`
+`sudo chmod +x deploy.sh recorder.py`
 
 Test as follows
 `sudo bash deploy.sh`

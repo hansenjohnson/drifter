@@ -1,7 +1,8 @@
-"""Readers for drifter deployment files (.wav, .log, .gps) as written by src/deploy.sh.
+"""Readers for drifter deployment files as written by src/deploy.sh and src/recorder.py.
 
-Each recording interval produces three files sharing a stem:
+Each recording interval produces files sharing a stem:
     NNN-UNIT<id>-YYYY-MM-DD_HHMMSS.{wav,log,gps}
+plus, from recorder.py, a .tim timing sidecar.
 """
 
 from __future__ import annotations
@@ -39,7 +40,7 @@ class WavInfo:
     bits: int
     data_offset: int
     n_frames: int
-    header_ok: bool  # False when the data size in the header was a placeholder (unclean stop)
+    header_ok: bool  # False when the data size in the header was a placeholder or stale (unclean stop)
 
 
 def wav_info(path: str | os.PathLike) -> WavInfo:
@@ -68,7 +69,9 @@ def wav_info(path: str | os.PathLike) -> WavInfo:
                     raise ValueError(f"only 16-bit PCM is supported: {path}")
                 offset = f.tell()
                 avail = size - offset
-                header_ok = clen <= avail and clen != 0x80000000
+                # arecord leaves 0x80000000 and Python's wave leaves 0 (or the last size it
+                # flushed) when the process is killed; trust the file length instead
+                header_ok = 0 < clen <= avail and clen != 0x80000000 and avail - clen < block
                 n_bytes = clen if header_ok else avail
                 return WavInfo(fs, channels, bits, offset, n_bytes // block, header_ok)
             else:
@@ -182,6 +185,38 @@ def parse_gps(path: str | os.PathLike) -> GpsInfo:
     return GpsInfo(a(pps_real), a(pps_clock), a(pps_offset), a(fix_t), a(fix_lat), a(fix_lon), activated)
 
 
+# --- tim (recorder.py timing sidecar) -------------------------------------------
+
+@dataclass
+class TimInfo:
+    frame: np.ndarray      # frames captured (relative to the file's first frame) ...
+    t_sys: np.ndarray      # ... at this system-clock time (POSIX seconds)
+    header: dict[str, str]
+    xruns: list[int]       # frames at which ALSA reported an overrun
+
+
+def parse_tim(path: str | os.PathLike) -> TimInfo:
+    frame, t_sys, header, xruns = [], [], {}, []
+    if os.path.exists(path):
+        with open(path, errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if line.startswith("# xrun at frame"):
+                    xruns.append(int(line.rsplit(" ", 1)[1]))
+                elif line.startswith("#"):
+                    k, _, v = line[1:].partition("=")
+                    header[k.strip()] = v.strip()
+                else:
+                    p = line.split(",")
+                    try:
+                        fr, sec, nsec = int(p[0]), int(p[1]), int(p[2])
+                    except (ValueError, IndexError):
+                        continue  # column header or a line cut short by a power loss
+                    frame.append(fr)
+                    t_sys.append(sec + nsec * 1e-9)
+    return TimInfo(np.asarray(frame, dtype=np.int64), np.asarray(t_sys, dtype=np.float64), header, xruns)
+
+
 # --- recordings --------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -205,6 +240,10 @@ class Recording:
         return self.wav.with_suffix(".gps")
 
     @property
+    def tim_path(self) -> Path:
+        return self.wav.with_suffix(".tim")
+
+    @property
     def has_audio(self) -> bool:
         return self.wav.exists() and self.wav.stat().st_size > 44
 
@@ -217,8 +256,11 @@ class Recording:
     def gps(self) -> GpsInfo:
         return parse_gps(self.gps_path)
 
-    def read(self, start: int = 0, stop: int | None = None) -> tuple[np.ndarray, int]:
-        return read_wav(self.wav, start=start, stop=stop)
+    def tim(self) -> TimInfo:
+        return parse_tim(self.tim_path)
+
+    def read(self, start: int = 0, stop: int | None = None, channel: int = 0) -> tuple[np.ndarray, int]:
+        return read_wav(self.wav, channel=channel, start=start, stop=stop)
 
 
 def scan(root: str | os.PathLike, include_gps_only: bool = False) -> list[Recording]:
@@ -247,7 +289,7 @@ def from_paths(paths) -> list[Recording]:
     """
     recs = {}
     for p in map(Path, paths):
-        if p.suffix.lower() not in (".wav", ".gps", ".log"):
+        if p.suffix.lower() not in (".wav", ".gps", ".log", ".tim"):
             continue
         try:
             num, unit, t = parse_stem(p.stem)

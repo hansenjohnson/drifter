@@ -1,0 +1,264 @@
+#!/usr/bin/env python3
+"""Continuous, gapless drifter recorder with per-sample GPS timing information.
+
+For each file NNN-UNIT<id>-YYYY-MM-DD_HHMMSS it writes:
+  .wav  audio (16-bit PCM; channel 1 = hydrophone, channel 2 = PPS if wired)
+  .tim  timing sidecar: kernel timestamps of the capture pointer, see below
+  .gps  raw gpsd output including PPS records (gpspipe -P -r)
+  .log  parameters, supply voltage and chrony status (same format as before)
+
+.tim rows are "frame,sec,nsec,avail": at CLOCK_REALTIME time sec.nsec (which chrony
+disciplines to GPS via PPS) the ADC had captured up to frame `frame` of this file
+(frame indices are relative to the file's first frame and may run past its end).
+A linear fit of frame against time gives each file's start time and true sample
+rate; see python/src/tdoa/timing.py.
+
+Requires python3-alsaaudio >= 0.10 (for htimestamp).
+"""
+
+import argparse
+import array
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+import wave
+from datetime import datetime, timezone
+
+try:
+    import alsaaudio
+except ImportError:
+    sys.exit("recorder.py needs python3-alsaaudio (sudo apt install python3-alsaaudio)")
+
+if not hasattr(alsaaudio.PCM, "htimestamp"):
+    sys.exit("python3-alsaaudio is too old: PCM.htimestamp() needs version 0.10 or later")
+
+
+def log(msg):
+    print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+
+
+def run(cmd):
+    """Output of a status command, or the error, for the per-file log."""
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError) as e:
+        return f"{' '.join(cmd)} failed: {e}\n"
+
+
+class Recorder:
+    def __init__(self, a):
+        self.a = a
+        self.frames_per_file = int(round(a.duration * a.rate))
+        self.bytes_per_frame = 2 * a.channels           # as written to the wav
+        self.capture_bytes_per_frame = 2 * a.capture_channels
+        self.number = a.start_number
+        self.stop = False
+        self.wav = None
+        self.wav_file = None
+        self.tim = None
+        self.gps = None
+        self.file_frames = 0     # frames written to the current file
+        self.written = 0         # frames written since the stream started
+        self.file_start = 0      # value of `written` at the current file's first frame
+        self.last_ts = None      # (frame index since stream start, time) of the latest timestamp
+        self.log_threads = []
+        self.last_flush = 0.0
+
+    # --- capture ---------------------------------------------------------------
+
+    def open_pcm(self):
+        a = self.a
+        pcm = alsaaudio.PCM(alsaaudio.PCM_CAPTURE, alsaaudio.PCM_NORMAL, device=a.device,
+                            channels=a.capture_channels, rate=a.rate, format=alsaaudio.PCM_FORMAT_S16_LE,
+                            periodsize=a.period, periods=a.periods)
+        pcm.set_tstamp_mode(alsaaudio.PCM_TSTAMP_ENABLE)
+        pcm.set_tstamp_type(alsaaudio.PCM_TSTAMP_TYPE_GETTIMEOFDAY)
+        return pcm
+
+    def run(self):
+        pcm = self.open_pcm()
+        log(f"capturing {self.a.channels} ch at {self.a.rate} Hz from {self.a.device}, "
+            f"{self.frames_per_file} frames per file")
+        while not self.stop:
+            n, data = pcm.read()
+            if n < 0:
+                # overrun: samples were lost, so the timeline breaks; start a new file
+                log(f"ALSA overrun ({n}) in file {self.number - 1:03d} at frame {self.file_frames}")
+                if self.tim:
+                    self.tim.write(f"# xrun at frame {self.file_frames}\n")
+                self.close_file()
+                self.last_ts = None
+                continue
+            if n == 0:
+                continue
+            # take the timestamp before writing, so a file opened by this chunk is named from it
+            sec, nsec, avail = pcm.htimestamp()
+            t = sec + nsec * 1e-9
+            if t > 0:
+                # at time t the ADC had captured this chunk plus `avail` frames not yet read
+                self.last_ts = (self.written + n + avail, t)
+            self.write(self.select_channels(data[: n * self.capture_bytes_per_frame]))
+            if t > 0 and self.tim:
+                self.tim.write(f"{self.last_ts[0] - self.file_start},{sec},{nsec},{avail}\n")
+            now = time.monotonic()
+            if now - self.last_flush >= 1.0:
+                self.flush()
+                self.last_flush = now
+        self.close_file()
+        pcm.close()
+
+    def select_channels(self, data):
+        """Keep the first `channels` of each captured frame (the hw device delivers both ADC inputs)."""
+        cap, keep = self.a.capture_channels, self.a.channels
+        if keep == cap:
+            return data
+        x = array.array("h", data)
+        out = array.array("h", bytes(2 * keep * (len(x) // cap)))
+        for c in range(keep):
+            out[c::keep] = x[c::cap]
+        return out.tobytes()
+
+    def write(self, data):
+        """Append audio, splitting at file boundaries."""
+        while data:
+            if self.wav is None:
+                self.open_file()
+            room = (self.frames_per_file - self.file_frames) * self.bytes_per_frame
+            chunk, data = data[:room], data[room:]
+            self.wav.writeframesraw(chunk)
+            k = len(chunk) // self.bytes_per_frame
+            self.file_frames += k
+            self.written += k
+            if self.file_frames >= self.frames_per_file:
+                self.close_file()
+
+    # --- files ------------------------------------------------------------------
+
+    def open_file(self):
+        a = self.a
+        # the new file starts at the next frame to be written; time it from the latest timestamp
+        self.file_start = self.written
+        if self.last_ts is None:
+            t0 = time.time()
+        else:
+            idx, t = self.last_ts
+            t0 = t - (idx - self.file_start) / a.rate
+        stamp = datetime.fromtimestamp(t0, timezone.utc).strftime("%Y-%m-%d_%H%M%S")
+        stem = os.path.join(a.dir, f"{self.number:03d}-UNIT{a.unit}-{stamp}")
+        self.file_frames = 0
+
+        self.wav_file = open(stem + ".wav", "wb")
+        self.wav = wave.open(self.wav_file, "wb")
+        self.wav.setnchannels(a.channels)
+        self.wav.setsampwidth(2)
+        self.wav.setframerate(a.rate)
+
+        self.tim = open(stem + ".tim", "w")
+        self.tim.write(f"# unit={a.unit}\n# file_number={self.number}\n# rate={a.rate}\n"
+                       f"# channels={a.channels}\n# device={a.device}\n# clock=CLOCK_REALTIME\n"
+                       f"# first_frame_estimate={t0:.6f}\nframe,sec,nsec,avail\n")
+        # the timestamp that located this file's first frame belongs to it too
+        if self.last_ts is not None:
+            idx, t = self.last_ts
+            self.tim.write(f"{idx - self.file_start},{int(t)},{int(round((t % 1) * 1e9))},-1\n")
+
+        old_gps = self.gps
+        if a.gps:
+            try:
+                self.gps = subprocess.Popen(["gpspipe", "-P", "-r", "-o", stem + ".gps"],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except OSError as e:
+                log(f"could not start gpspipe: {e}")
+                self.gps = None
+        if old_gps:
+            old_gps.terminate()
+
+        # status commands are slow; keep them off the capture loop
+        th = threading.Thread(target=self.write_log, args=(stem, stamp, self.number), daemon=True)
+        th.start()
+        self.log_threads = [x for x in self.log_threads if x.is_alive()] + [th]
+        log(f"recording {os.path.basename(stem)}")
+        self.number += 1
+
+    def write_log(self, stem, stamp, number):
+        a = self.a
+        params = dict(UNIT_ID=a.unit, GPS_DEVICE=a.gps_device, AUDIO_DEVICE=a.device, SAMPLE_RATE=a.rate,
+                      CHANNELS=a.channels, ADC_GAIN=a.gain, PPS_GAIN=a.pps_gain, FILE_DURATION=a.duration,
+                      DATA_DIRECTORY=a.dir, TIME_LIMIT=a.time_limit,
+                      LOCAL_TIMEZONE=time.strftime("%Z"))
+        text = [f"## Log for files beginning at: {stamp} ##", f"File number: {number:03d}", "",
+                "Using the following parameters:"]
+        text += [f"    {k}={v}" for k, v in params.items()]
+        text += ["", "Measured system voltage:", run(["vcgencmd", "measure_volts"]).strip(), "",
+                 "Chrony time sources:", run(["chronyc", "sources"]).rstrip(), "",
+                 "Chrony time sync details:", run(["chronyc", "tracking"]).rstrip(), "",
+                 f"Recording to WAV file: {stem}.wav", f"Timing sidecar: {stem}.tim",
+                 f"Recording to GPS file: {stem}.gps", ""]
+        with open(stem + ".log", "w") as f:
+            f.write("\n".join(text) + "\n")
+
+    def flush(self):
+        if self.wav is not None:
+            self.wav.writeframes(b"")  # rewrites the header sizes so a power cut leaves a valid file
+            self.wav_file.flush()
+            self.tim.flush()
+            os.fsync(self.wav_file.fileno())
+            os.fsync(self.tim.fileno())
+
+    def close_file(self):
+        if self.wav is not None:
+            self.wav.close()
+            self.wav_file.close()
+            self.tim.close()
+            self.wav = self.wav_file = self.tim = None
+
+    def shutdown(self):
+        self.stop = True
+        if self.gps:
+            self.gps.terminate()
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--unit", required=True)
+    ap.add_argument("--dir", required=True, help="output directory")
+    ap.add_argument("--device", default="hw:CARD=sndrpihifiberry,DEV=0")
+    ap.add_argument("--rate", type=int, default=44100)
+    ap.add_argument("--channels", type=int, default=1, choices=(1, 2),
+                    help="channels to save: 1 = hydrophone, 2 = hydrophone + PPS on input 2")
+    ap.add_argument("--capture-channels", type=int, default=2,
+                    help="channels to open on the device (the PCM1863 hw device is stereo)")
+    ap.add_argument("--duration", type=float, default=300, help="seconds per file")
+    ap.add_argument("--period", type=int, default=1024, help="ALSA period size (frames)")
+    ap.add_argument("--periods", type=int, default=16, help="ALSA periods per buffer")
+    ap.add_argument("--start-number", type=int, default=1)
+    ap.add_argument("--no-gps", dest="gps", action="store_false", help="do not run gpspipe")
+    # recorded in the .log only
+    ap.add_argument("--gain", default="")
+    ap.add_argument("--pps-gain", default="")
+    ap.add_argument("--gps-device", default="")
+    ap.add_argument("--time-limit", default="")
+    a = ap.parse_args()
+    if a.channels > a.capture_channels:
+        ap.error("--channels cannot exceed --capture-channels")
+
+    os.makedirs(a.dir, exist_ok=True)
+    rec = Recorder(a)
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, lambda *_: rec.shutdown())
+    try:
+        rec.run()
+    finally:
+        rec.close_file()
+        if rec.gps:
+            rec.gps.terminate()
+        for th in rec.log_threads:
+            th.join(timeout=15)
+    log("recorder stopped")
+
+
+if __name__ == "__main__":
+    main()

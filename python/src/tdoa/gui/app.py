@@ -20,6 +20,7 @@ from ..detect import TransientParams, UpcallParams
 from ..io import Recording, from_paths, scan
 from ..pipeline import COLUMNS, Config, process_safe, read_csv, write_csv
 from ..session import Session
+from ..timing import METHODS
 from .mapview import MapView
 from .specview import SpecView, detection_times
 
@@ -152,8 +153,9 @@ class MainWindow(QMainWindow):
         self.up_thr = QDoubleSpinBox(decimals=1, minimum=0, maximum=50, value=UpcallParams.threshold)
         self.tr_thr = QDoubleSpinBox(decimals=1, minimum=0, maximum=80, value=TransientParams.threshold_db, suffix=" dB")
         self.clock = QComboBox()
-        self.clock.addItems(["mtime", "gpsd", "name"])
-        self.clock.setToolTip("Metadata used to time each file's first sample (see tdoa.timing)")
+        self.clock.addItems(["best", *METHODS])
+        self.clock.setToolTip("How each file's samples are timed; 'best' uses the most accurate source "
+                              "available per file (see tdoa.timing)")
         self.clock.currentTextChanged.connect(self._clock_changed)
         self.run_b = QPushButton("Run detection on selected files")
         self.run_b.clicked.connect(self.run_detection)

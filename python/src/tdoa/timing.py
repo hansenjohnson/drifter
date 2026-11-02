@@ -1,8 +1,18 @@
 """Map wav sample indices to GPS (UTC) time.
 
-The drifters do not record a timing reference in the audio, so the time of
-sample 0 has to be inferred from metadata written by deploy.sh. The available
-anchors, all read from the Pi's system clock, are:
+Anchors, best first ("best" picks the first one available for each file):
+
+  "pps-audio": GPS PPS edges recorded on channel 2 of the wav (hardware mod,
+           see setup.md). Each edge is a whole GPS second at a known sample, so
+           a line fit gives sample-accurate t0 and the true sample rate.
+  "alsa-ts": kernel capture timestamps logged by recorder.py in the .tim
+           sidecar, converted to GPS time with the .gps PPS records, then
+           line-fitted. Timestamp jitter is late (interrupt latency), so the
+           fit follows the least-delayed timestamps; the remaining fixed
+           capture latency is the same on every unit and cancels in a TDOA.
+
+Older recordings (arecord, deploy.sh before recorder.py) only have metadata
+anchors, all read from the Pi's system clock:
 
   "mtime": the wav file's modification time, i.e. when arecord was killed
            (end of audio), minus the audio duration. exFAT stores mtime to 10 ms.
@@ -31,10 +41,17 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .io import GpsInfo, LogInfo, Recording, WavInfo
+from .io import GpsInfo, LogInfo, Recording, TimInfo, WavInfo
+from .ppsdetect import find_edges, label_edges
 
-# Rough 1-sigma uncertainty of each anchor for sample 0, in seconds.
+# Anchors in order of preference; file_clock() falls back along this list.
+METHODS = ["pps-audio", "alsa-ts", "mtime", "gpsd", "name"]
+
+# Rough 1-sigma uncertainty of each metadata anchor for sample 0, in seconds.
 ANCHOR_UNCERTAINTY_S = {"mtime": 0.05, "gpsd": 0.2, "name": 1.0}
+
+# Fitted anchors are rejected if the fitted sample rate is further than this from nominal.
+MAX_RATE_ERROR = 1e-3
 
 
 @dataclass
@@ -46,6 +63,7 @@ class FileClock:
     method: str
     uncertainty_s: float   # 1-sigma uncertainty of t0
     offset_s: float = 0.0  # extra calibration offset added to t0 (e.g. from a cross-unit sync)
+    residual_s: float = float("nan")  # RMS residual of the fit, for fitted anchors
 
     def time(self, sample: np.ndarray | float) -> np.ndarray | float:
         return self.t0 + self.offset_s + np.asarray(sample) / self.fs
@@ -58,8 +76,8 @@ class FileClock:
         return self.time(self.n_frames)
 
 
-def system_to_gps(t_sys: float, gps: GpsInfo) -> float:
-    """Convert a system-clock time to GPS time using the PPS offsets in a .gps file."""
+def system_to_gps(t_sys: float | np.ndarray, gps: GpsInfo) -> float | np.ndarray:
+    """Convert system-clock time(s) to GPS time using the PPS offsets in a .gps file."""
     if gps.pps_real.size == 0:
         return t_sys
     off = gps.clock_offset
@@ -68,7 +86,34 @@ def system_to_gps(t_sys: float, gps: GpsInfo) -> float:
     # Reject outliers (missed or late PPS interrupts) before interpolating.
     med = np.median(off)
     good = np.abs(off - med) < max(5 * np.median(np.abs(off - med)), 1e-4)
-    return t_sys - float(np.interp(t_sys, gps.pps_clock[good], off[good]))
+    return t_sys - np.interp(t_sys, gps.pps_clock[good], off[good])
+
+
+def fit_line(x: np.ndarray, y: np.ndarray, late_only: bool = False) -> tuple[float, float, float, int]:
+    """Robust fit y = a + b*x. Returns (a, b, rms residual, points used).
+
+    Outliers are dropped iteratively: those far from the line on either side, or
+    with late_only, only those far above it (timestamps delayed by interrupt latency).
+    With late_only the line is then lowered to the 1st percentile of the residuals,
+    i.e. it follows the least-delayed timestamps rather than the typical delay,
+    which varies with CPU load.
+    """
+    x0, y0 = x[0], y[0]
+    xc, yc = (x - x0).astype(np.float64), (y - y0).astype(np.float64)
+    keep = np.ones(x.size, dtype=bool)
+    for _ in range(5):
+        b, a = np.polyfit(xc[keep], yc[keep], 1)
+        r = yc - (a + b * xc)
+        med = np.median(r[keep])
+        mad = 1.4826 * np.median(np.abs(r[keep] - med)) + 1e-12
+        new = (r <= med + 3 * mad) if late_only else (np.abs(r - med) <= 4 * mad)
+        if new.sum() < 3 or (new == keep).all():
+            break
+        keep = new
+    rms = float(np.sqrt(np.mean((r[keep] - r[keep].mean()) ** 2)))
+    if late_only:
+        a += np.percentile(r[keep], 1)
+    return float(y0 + a - b * x0), float(b), rms, int(keep.sum())
 
 
 def carried_offsets(recs: list[Recording], gps: dict[Recording, GpsInfo] | None = None) -> dict[Recording, float]:
@@ -101,14 +146,50 @@ def effective_fs(nominal_fs: int, log: LogInfo, use_ppm: bool = True) -> float:
     return float(nominal_fs)
 
 
-def file_clock(rec: Recording, method: str = "mtime", use_ppm: bool = True,
+def alsa_clock(info: WavInfo, tim: TimInfo, gps: GpsInfo, carried_offset: float | None) -> FileClock | None:
+    """Clock from recorder.py's kernel capture timestamps (.tim)."""
+    if tim.frame.size < 10:
+        return None
+    if gps.pps_real.size:
+        t, extra = system_to_gps(tim.t_sys, gps), 0.0
+    elif carried_offset is not None:
+        t, extra = tim.t_sys - carried_offset, 0.05  # oscillator drift since the offset was measured
+    else:
+        return None  # no way to relate the system clock to GPS
+    t0, slope, rms, n = fit_line(tim.frame, t, late_only=True)
+    if slope <= 0 or abs(1 / slope / info.fs - 1) > MAX_RATE_ERROR:
+        return None
+    method = "alsa-ts+carried" if extra else "alsa-ts"
+    return FileClock(t0, 1 / slope, info.n_frames, method, rms / np.sqrt(n) + extra, residual_s=rms)
+
+
+def pps_audio_clock(rec: Recording, info: WavInfo, coarse: FileClock) -> FileClock | None:
+    """Clock from PPS edges recorded on channel 2, numbered using a coarse clock."""
+    if info.channels < 2:
+        return None
+    x, _ = rec.read(channel=1)
+    edges = find_edges(x, info.fs)
+    if edges.size < 3:
+        return None
+    seconds = label_edges(np.asarray(coarse.time(edges)))
+    if seconds is None:
+        return None
+    t0, slope, rms, n = fit_line(edges, seconds)
+    if slope <= 0 or abs(1 / slope / info.fs - 1) > MAX_RATE_ERROR:
+        return None
+    return FileClock(t0, 1 / slope, info.n_frames, "pps-audio", rms / np.sqrt(n), residual_s=rms)
+
+
+def file_clock(rec: Recording, method: str = "best", use_ppm: bool = True,
                info: WavInfo | None = None, log: LogInfo | None = None,
-               gps: GpsInfo | None = None, carried_offset: float | None = None) -> FileClock:
+               gps: GpsInfo | None = None, carried_offset: float | None = None,
+               tim: TimInfo | None = None) -> FileClock:
     """Estimate the sample->GPS-time map for a recording.
 
-    Falls back from the requested anchor to the next one ("mtime" -> "gpsd" -> "name")
-    when the needed metadata is missing or the wav header shows an unclean stop
-    (whose mtime may be a late filesystem flush rather than the end of audio).
+    Falls back from the requested anchor along METHODS ("best" starts at the
+    top) when the data it needs is missing: no PPS channel, no .tim sidecar,
+    or for "mtime" a wav header showing an unclean stop (whose mtime may be a
+    late filesystem flush rather than the end of audio).
 
     carried_offset (from carried_offsets()) is the system clock error to remove
     when the file has no PPS records of its own.
@@ -117,9 +198,20 @@ def file_clock(rec: Recording, method: str = "mtime", use_ppm: bool = True,
     log = log or rec.log()
     gps = gps or rec.gps()
     fs = effective_fs(info.fs, log, use_ppm)
+    start = 0 if method == "best" else METHODS.index(method)
 
-    order = ["mtime", "gpsd", "name"]
-    for m in order[order.index(method):]:
+    for i, m in enumerate(METHODS[start:], start):
+        if m == "pps-audio":
+            coarse = file_clock(rec, METHODS[i + 1], use_ppm, info, log, gps, carried_offset, tim)
+            clock = pps_audio_clock(rec, info, coarse)
+            if clock:
+                return clock
+            continue
+        if m == "alsa-ts":
+            clock = alsa_clock(info, tim or rec.tim(), gps, carried_offset)
+            if clock:
+                return clock
+            continue
         if m == "mtime" and info.header_ok:
             t_sys = os.stat(rec.wav).st_mtime_ns * 1e-9 - info.n_frames / fs
         elif m == "gpsd" and gps.activated:

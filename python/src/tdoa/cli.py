@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from .detect import TransientParams, UpcallParams
 from .io import scan
 from .pipeline import Config, process_safe, write_csv
-from .timing import carried_offsets
+from .timing import METHODS, carried_offsets
 
 
 def _utc(s: str) -> float:
@@ -28,8 +28,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--kinds", default="upcall,transient", help="detectors to run (upcall, transient)")
     ap.add_argument("--upcall-threshold", type=float, default=UpcallParams.threshold)
     ap.add_argument("--transient-threshold", type=float, default=TransientParams.threshold_db)
-    ap.add_argument("--clock", choices=["mtime", "gpsd", "name"], default="mtime",
-                    help="metadata used to time the first sample of each file (see tdoa.timing)")
+    ap.add_argument("--clock", choices=["best", *METHODS], default="best",
+                    help="how to time each file's samples; 'best' uses the most accurate available (see tdoa.timing)")
     ap.add_argument("--plots", metavar="DIR", help="write review spectrograms to DIR")
     ap.add_argument("-j", "--jobs", type=int, default=None, help="worker processes (default: CPU count)")
     a = ap.parse_args(argv)

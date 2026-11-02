@@ -2,10 +2,10 @@
 Description=Drifter Deployment Startup Script
 
 [Service]
-ExecStart=/home/hj/drifter/deploy.sh
-WorkingDirectory=/home/hj/drifter/
+ExecStart=/home/admin/drifter/deploy.sh
+WorkingDirectory=/home/admin/drifter/
 Restart=always
-User=hj
+User=admin
 
 [Install]
 WantedBy=multi-user.target
