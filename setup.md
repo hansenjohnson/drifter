@@ -339,11 +339,14 @@ Add the following:
 ```
 [Unit]
 Description=Drifter Deployment Startup Script
+After=gpsd.service chrony.service
 
 [Service]
 ExecStart=/home/admin/drifter/deploy.sh
 WorkingDirectory=/home/admin/drifter/
 Restart=always
+# wait between restarts, so a failing start doesn't create a new dep_NN folder every few seconds
+RestartSec=30
 User=admin
 
 [Install]

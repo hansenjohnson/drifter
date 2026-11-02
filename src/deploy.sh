@@ -25,6 +25,10 @@ if [ -z "$UNIT_ID" ]; then
 fi
 UNIT_ID=${UNIT_ID//[^A-Za-z0-9_]/_}
 
+# Seconds since boot. Unlike the wall clock this does not jump when chrony steps the clock
+# (by months after a cold boot, as the Pi has no RTC), so it is used to time the waits below.
+uptime_s() { cut -d. -f1 /proc/uptime; }
+
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3
 
@@ -54,12 +58,16 @@ echo "    CODE_VERSION=$(head -n 1 "$SCRIPT_DIR/VERSION" 2>/dev/null || echo unk
 echo ""
 
 # Check if the external drive is mounted
-if mount | grep -q $EXT_DIRECTORY; then
+if mountpoint -q "$EXT_DIRECTORY"; then
     echo "External drive is mounted!"
 else
     echo "External drive is not mounted. Mounting now..."
-    sudo mkdir -p $EXT_DIRECTORY
-    sudo mount -t exfat -o uid=admin,gid=admin /dev/sda1 $EXT_DIRECTORY
+    sudo mkdir -p "$EXT_DIRECTORY"
+    if ! sudo mount -t exfat -o uid=admin,gid=admin /dev/sda1 "$EXT_DIRECTORY"; then
+        # don't fall back to recording onto the SD card; systemd retries after RestartSec
+        echo "Could not mount /dev/sda1 on $EXT_DIRECTORY, exiting"
+        exit 1
+    fi
 fi
 
 # Create a data directory
@@ -118,13 +126,13 @@ pkill -f recorder.py
 echo ""
 
 # Record the start time
-START_TIME=$(date +%s)
+START_TIME=$(uptime_s)
 
 echo "Waiting to acquire GPS fix..."
 while true; do
 
     # Get the current time
-    CURRENT_TIME=$(date +%s)
+    CURRENT_TIME=$(uptime_s)
 
     # Calculate elapsed time
     ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
@@ -150,7 +158,7 @@ while true; do
 done
 
 # Update the start time
-START_TIME=$(date +%s)
+START_TIME=$(uptime_s)
 
 # Synchronized means chrony has selected PPS (#* in chronyc sources) and reports a normal leap status.
 # Recording starts regardless after TIME_LIMIT; files recorded before sync are re-timed in post-processing.
@@ -158,12 +166,12 @@ echo "Waiting for chrony to lock to PPS..."
 while true; do
 
     # Get the current time
-    CURRENT_TIME=$(date +%s)
+    CURRENT_TIME=$(uptime_s)
 
     # Calculate elapsed time
     ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
 
-    LEAP_STATUS=$(chronyc tracking | grep -i "Leap status" | awk '{print $4}')
+    LEAP_STATUS=$(chronyc tracking | sed -n 's/^Leap status *: *//p')
     PPS_SELECTED=$(chronyc sources | grep -c '^#\* *PPS')
 
     if [ "$LEAP_STATUS" == "Normal" ] && [ "$PPS_SELECTED" -ge 1 ]; then
