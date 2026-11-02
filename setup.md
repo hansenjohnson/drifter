@@ -84,6 +84,8 @@ Instructions coming soon!
 
 3. SSH into the pie by typing "ssh admin@drifter2.local" and typing the password
 
+**Steps 4–11 are automated.** From the laptop, install your SSH key once (`ssh-copy-id admin@drifter2.local`), then run `./push.sh --provision drifter2`. This runs [src/provision.sh](src/provision.sh) on the Pi (boot config, serial console, packages, gpsd and chrony configs), reboots if the drivers changed, and installs the recording software and service. Run `sudo /home/admin/drifter/provision.sh` on the Pi after the reboot to see the hardware checks. It is safe to re-run at any time. The steps below document what it does, for reference or manual setup.
+
 4. Configure device drivers by updating `/boot/firmware/config.txt`
 
 Open the file with `sudo nano /boot/firmware/config.txt`

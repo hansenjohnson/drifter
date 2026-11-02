@@ -4,26 +4,30 @@
 #   ./push.sh drifter2                  # drifter2.local, or a Host alias from ~/.ssh/config
 #   ./push.sh drifter1 drifter2 drifter3
 #   ./push.sh --no-restart drifter2     # copy files but leave a running recording alone
+#   ./push.sh --provision drifter3      # first set up drivers, packages, gpsd and chrony
 #
-# For each Pi it copies deploy.sh, recorder.py and deploy.service to /home/admin/drifter/,
-# installs and enables the service, and writes a VERSION file (the git commit of this repo,
-# recorded in every .log). It then restarts the service and shows the start of its log.
-# Restarting stops any recording in progress; the new run starts a new dep_NN folder.
+# For each Pi it copies deploy.sh, recorder.py, provision.sh and deploy.service to
+# /home/admin/drifter/, installs and enables the service, and writes a VERSION file (the git
+# commit of this repo, recorded in every .log). It then restarts the service and shows the
+# start of its log. Restarting stops any recording in progress; the new run starts a new
+# dep_NN folder. With --provision it runs provision.sh first and reboots the Pi if needed.
 
 set -euo pipefail
 
 REMOTE_USER="admin"
 REMOTE_DIR="/home/admin/drifter"    # must match deploy.service and SCRIPT_DIR in deploy.sh
 REPO="$(cd "$(dirname "$0")" && pwd)"
-FILES=(deploy.sh recorder.py deploy.service)
+FILES=(deploy.sh recorder.py provision.sh deploy.service)
 
-usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 RESTART=1
+PROVISION=0
 HOSTS=()
 for arg in "$@"; do
     case "$arg" in
         --no-restart) RESTART=0 ;;
+        --provision) PROVISION=1 ;;
         -h|--help) usage ;;
         -*) echo "Unknown option: $arg" >&2; usage 1 ;;
         *) HOSTS+=("$arg") ;;
@@ -44,7 +48,7 @@ trap 'rm -rf "$CTL_DIR"' EXIT
 SSH_OPTS=(-T -o ControlMaster=auto -o ControlPath="$CTL_DIR/%C" -o ControlPersist=30 -o ConnectTimeout=10)
 
 push_one() {
-    local host=$1 user=$REMOTE_USER dest rsync_dest
+    local host=$1 user=$REMOTE_USER dest rsync_dest rc reboot=0
     if [[ "$host" == *@* ]]; then
         user=${host%%@*}
         host=${host#*@}
@@ -62,19 +66,40 @@ push_one() {
     ssh "${SSH_OPTS[@]}" "$dest" "mkdir -p $REMOTE_DIR"
     (cd "$REPO/src" && rsync -rtv -e "ssh ${SSH_OPTS[*]}" "${FILES[@]}" "$rsync_dest:$REMOTE_DIR/")
 
+    if [ "$PROVISION" -eq 1 ]; then
+        echo "Provisioning (drivers, packages, gpsd, chrony)..."
+        set +e
+        ssh "${SSH_OPTS[@]}" "$dest" "sudo -n bash $REMOTE_DIR/provision.sh"
+        rc=$?
+        set -e
+        case $rc in
+            0) ;;
+            10) reboot=1 ;;
+            *) echo "provision.sh failed (exit $rc)" >&2; return 1 ;;
+        esac
+    fi
+
     ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF
 set -e
 sudo -n true 2>/dev/null || { echo "sudo on \$(hostname) needs a password; push.sh expects passwordless sudo for $user" >&2; exit 1; }
 cd $REMOTE_DIR
-chmod +x deploy.sh recorder.py
+chmod +x deploy.sh recorder.py provision.sh
 echo '$VERSION_LINE' > VERSION
 sudo install -m 644 deploy.service /etc/systemd/system/deploy.service
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet deploy.service
 echo "Installed version $VERSION on \$(hostname)"
+if ! python3 -c "import alsaaudio" 2>/dev/null; then
+    echo "python3-alsaaudio is not installed, so recorder.py cannot run; use ./push.sh --provision" >&2
+    exit 1
+fi
 EOF
 
-    if [ "$RESTART" -eq 1 ]; then
+    if [ "$reboot" -eq 1 ]; then
+        echo "Rebooting to load the new drivers; recording starts on boot"
+        ssh "${SSH_OPTS[@]}" "$dest" "sudo systemctl reboot" || true
+        echo "After it is back up, check with: ssh $dest 'sudo $REMOTE_DIR/provision.sh'"
+    elif [ "$RESTART" -eq 1 ]; then
         echo "Restarting deploy.service (waiting a few seconds for the startup log)..."
         ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF
 sudo systemctl restart deploy.service
