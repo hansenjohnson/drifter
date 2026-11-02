@@ -76,7 +76,7 @@ Instructions coming soon!
 1. Download Raspberry Pi disk image and install onto microSD card 
     - Use Raspberry Pi OS Lite (64-bit) (A port of Debian Trixie with no desktop environment)
     - Set username to `admin` and password to `Research1!` 
-    - Set pi name to correspond to drifter number (`drifter2`)
+    - Set pi name to correspond to drifter number (`drifter2`). The unit ID in the data file names comes from this name with the leading `drifter` dropped (`drifter2` → `UNIT2`, `drifter-north` → `UNITnorth`); to override it, set `UNIT_ID` in `deploy.sh`
     - Set time zone to UTC
     - Allow SSH (wtih password) and add wifi network info
 

@@ -1,0 +1,109 @@
+#!/bin/bash
+# Push the recording software in src/ to one or more drifter Pis.
+#
+#   ./push.sh drifter2                  # drifter2.local, or a Host alias from ~/.ssh/config
+#   ./push.sh drifter1 drifter2 drifter3
+#   ./push.sh --no-restart drifter2     # copy files but leave a running recording alone
+#
+# For each Pi it copies deploy.sh, recorder.py and deploy.service to /home/admin/drifter/,
+# installs and enables the service, and writes a VERSION file (the git commit of this repo,
+# recorded in every .log). It then restarts the service and shows the start of its log.
+# Restarting stops any recording in progress; the new run starts a new dep_NN folder.
+
+set -euo pipefail
+
+REMOTE_USER="admin"
+REMOTE_DIR="/home/admin/drifter"    # must match deploy.service and SCRIPT_DIR in deploy.sh
+REPO="$(cd "$(dirname "$0")" && pwd)"
+FILES=(deploy.sh recorder.py deploy.service)
+
+usage() { sed -n '2,11p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+
+RESTART=1
+HOSTS=()
+for arg in "$@"; do
+    case "$arg" in
+        --no-restart) RESTART=0 ;;
+        -h|--help) usage ;;
+        -*) echo "Unknown option: $arg" >&2; usage 1 ;;
+        *) HOSTS+=("$arg") ;;
+    esac
+done
+[ ${#HOSTS[@]} -gt 0 ] || usage 1
+
+# Version stamp: commit (with -dirty if there are uncommitted changes), push time and who pushed
+VERSION="$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo unknown)"
+VERSION_LINE="$VERSION pushed $(date -u +%Y-%m-%dT%H:%M:%SZ) by $(whoami)@$(hostname -s)"
+if [ -n "$(git -C "$REPO" status --porcelain -- src 2>/dev/null)" ]; then
+    echo "Warning: src/ has uncommitted changes; the Pi will record version $VERSION" >&2
+fi
+
+# Share one SSH connection per Pi, so a password is asked for at most once
+CTL_DIR="$(mktemp -d)"
+trap 'rm -rf "$CTL_DIR"' EXIT
+SSH_OPTS=(-T -o ControlMaster=auto -o ControlPath="$CTL_DIR/%C" -o ControlPersist=30 -o ConnectTimeout=10)
+
+push_one() {
+    local host=$1 user=$REMOTE_USER dest rsync_dest
+    if [[ "$host" == *@* ]]; then
+        user=${host%%@*}
+        host=${host#*@}
+    fi
+    # A bare name with no ~/.ssh/config entry is reached over mDNS
+    if [[ "$host" != *.* && "$host" != *:* ]] &&
+       [ "$(ssh -G "$host" 2>/dev/null | awk '$1 == "hostname" { print $2 }')" == "$host" ]; then
+        host="$host.local"
+    fi
+    dest="$user@$host"
+    # rsync needs IPv6 addresses (e.g. fe80::...%eth1) in brackets
+    if [[ "$host" == *:* ]]; then rsync_dest="$user@[$host]"; else rsync_dest="$dest"; fi
+
+    echo "==> $dest"
+    ssh "${SSH_OPTS[@]}" "$dest" "mkdir -p $REMOTE_DIR"
+    (cd "$REPO/src" && rsync -rtv -e "ssh ${SSH_OPTS[*]}" "${FILES[@]}" "$rsync_dest:$REMOTE_DIR/")
+
+    ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF
+set -e
+sudo -n true 2>/dev/null || { echo "sudo on \$(hostname) needs a password; push.sh expects passwordless sudo for $user" >&2; exit 1; }
+cd $REMOTE_DIR
+chmod +x deploy.sh recorder.py
+echo '$VERSION_LINE' > VERSION
+sudo install -m 644 deploy.service /etc/systemd/system/deploy.service
+sudo systemctl daemon-reload
+sudo systemctl enable --quiet deploy.service
+echo "Installed version $VERSION on \$(hostname)"
+EOF
+
+    if [ "$RESTART" -eq 1 ]; then
+        echo "Restarting deploy.service (waiting a few seconds for the startup log)..."
+        ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF
+sudo systemctl restart deploy.service
+sleep 8
+systemctl --no-pager --lines=0 status deploy.service || true
+echo
+# the startup log moves into the data folder once recording starts
+LOG=$REMOTE_DIR/log.txt
+[ -f "\$LOG" ] || LOG="\$(ls -td /external/drifter/dep_*/ 2>/dev/null | head -n 1)log.txt"
+tail -n 25 "\$LOG" 2>/dev/null || echo "No startup log found"
+EOF
+    else
+        echo "Not restarting; the new code runs from the next boot or 'sudo systemctl restart deploy'"
+    fi
+    ssh "${SSH_OPTS[@]}" -O exit "$dest" 2>/dev/null || true
+}
+
+FAILED=()
+for h in "${HOSTS[@]}"; do
+    set +e
+    ( set -e; push_one "$h" )
+    rc=$?
+    set -e
+    [ $rc -eq 0 ] || { echo "!! push to $h failed" >&2; FAILED+=("$h"); }
+    echo
+done
+
+if [ ${#FAILED[@]} -gt 0 ]; then
+    echo "Failed: ${FAILED[*]}" >&2
+    exit 1
+fi
+echo "Pushed $VERSION to: ${HOSTS[*]}"

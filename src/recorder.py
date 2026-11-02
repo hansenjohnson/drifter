@@ -48,9 +48,19 @@ def run(cmd):
         return f"{' '.join(cmd)} failed: {e}\n"
 
 
+def code_version():
+    """First line of the VERSION file that push.sh writes next to this script."""
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "VERSION")) as f:
+            return f.readline().strip() or "unknown"
+    except OSError:
+        return "unknown"
+
+
 class Recorder:
     def __init__(self, a):
         self.a = a
+        self.version = code_version()
         self.frames_per_file = int(round(a.duration * a.rate))
         self.bytes_per_frame = 2 * a.channels           # as written to the wav
         self.capture_bytes_per_frame = 2 * a.capture_channels
@@ -188,7 +198,7 @@ class Recorder:
         params = dict(UNIT_ID=a.unit, GPS_DEVICE=a.gps_device, AUDIO_DEVICE=a.device, SAMPLE_RATE=a.rate,
                       CHANNELS=a.channels, ADC_GAIN=a.gain, PPS_GAIN=a.pps_gain, FILE_DURATION=a.duration,
                       DATA_DIRECTORY=a.dir, TIME_LIMIT=a.time_limit,
-                      LOCAL_TIMEZONE=time.strftime("%Z"))
+                      LOCAL_TIMEZONE=time.strftime("%Z"), CODE_VERSION=self.version)
         text = [f"## Log for files beginning at: {stamp} ##", f"File number: {number:03d}", "",
                 "Using the following parameters:"]
         text += [f"    {k}={v}" for k, v in params.items()]

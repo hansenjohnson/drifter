@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # Configuration - Set your GPS device and file path here
-UNIT_ID="1"                                     # The ID of the drifter
+UNIT_ID=""                                      # The ID of the drifter; leave empty to derive it from the hostname (see below)
 GPS_DEVICE="/dev/serial0"                       # Your GPS device
 AUDIO_DEVICE="hw:CARD=sndrpihifiberry,DEV=0"    # Audio input device (hw: avoids any resampling)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
@@ -13,6 +13,17 @@ EXT_DIRECTORY="/external/drifter/"              # Path to external storage
 TIME_LIMIT="600"                                # Maximum time to wait for a GPS fix and time sync before starting to record (seconds)
 SCRIPT_DIR="/home/admin/drifter"                # Location of deploy.sh and recorder.py
 STARTUP_LOG="$SCRIPT_DIR/log.txt"               # Initial path to startup log file
+
+# Derive the unit ID from the hostname: a leading "drifter" is dropped (drifter2 -> 2,
+# drifter-north -> north, buoyA -> buoyA). Characters other than letters, digits and _
+# become _, since "-" separates the fields of the data file names (NNN-UNIT<id>-...).
+if [ -z "$UNIT_ID" ]; then
+    UNIT_ID=$(hostname -s)
+    UNIT_ID=${UNIT_ID#drifter}
+    UNIT_ID=${UNIT_ID#[-_]}
+    [ -z "$UNIT_ID" ] && UNIT_ID=$(hostname -s)
+fi
+UNIT_ID=${UNIT_ID//[^A-Za-z0-9_]/_}
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3
@@ -39,6 +50,7 @@ echo "    FILE_DURATION=$FILE_DURATION"
 echo "    EXT_DIRECTORY=$EXT_DIRECTORY"
 echo "    TIME_LIMIT=$TIME_LIMIT"
 echo "    LOCAL_TIMEZONE=$(date +%Z)"
+echo "    CODE_VERSION=$(head -n 1 "$SCRIPT_DIR/VERSION" 2>/dev/null || echo unknown)"
 echo ""
 
 # Check if the external drive is mounted
