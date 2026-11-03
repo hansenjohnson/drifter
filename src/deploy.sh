@@ -5,7 +5,7 @@ UNIT_ID=""                                      # The ID of the drifter; leave e
 GPS_DEVICE="/dev/serial0"                       # Your GPS device
 AUDIO_DEVICE="hw:CARD=sndrpihifiberry,DEV=0"    # Audio input device (hw: avoids any resampling)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
-CHANNELS="2                                    # 1 = hydrophone only; 2 = hydrophone + PPS on input 2 (see setup.md)
+CHANNELS="2"                                   # 1 = hydrophone only; 2 = hydrophone + PPS on input 2 (see setup.md)
 FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="48"                                   # Hydrophone preamp gain, in mixer steps: -12 dB + 0.5 dB x value (0-104), so 48 = +12 dB
 PPS_GAIN="0"                                    # PPS channel preamp gain, same steps (0 = -12 dB, the minimum; only used when CHANNELS=2)

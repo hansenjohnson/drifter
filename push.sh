@@ -35,6 +35,21 @@ for arg in "$@"; do
 done
 [ ${#HOSTS[@]} -gt 0 ] || usage 1
 
+# Catch a broken setting such as CHANNELS="2 (missing quote): bash still parses it, but the
+# quote swallows the following lines and leaves EXT_DIRECTORY, SCRIPT_DIR etc. empty
+if bad=$(grep -nE '^[A-Z_]+="[^"]*$|^[A-Z_]+="[^"]*"[^"#[:space:]]' "$REPO/src/deploy.sh"); then
+    echo "src/deploy.sh has a setting with unbalanced quotes; not pushing:" >&2
+    echo "$bad" >&2
+    exit 1
+fi
+for var in EXT_DIRECTORY SCRIPT_DIR TIME_LIMIT CHANNELS SAMPLE_RATE FILE_DURATION; do
+    val=$(bash -c "eval \"\$(sed -n '/^# Configuration/,/^STARTUP_LOG/p' '$REPO/src/deploy.sh')\"; echo \"\$$var\"")
+    if [ -z "$val" ]; then
+        echo "src/deploy.sh: $var is empty; not pushing" >&2
+        exit 1
+    fi
+done
+
 # Version stamp: commit (with -dirty if there are uncommitted changes), push time and who pushed
 VERSION="$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo unknown)"
 VERSION_LINE="$VERSION pushed $(date -u +%Y-%m-%dT%H:%M:%SZ) by $(whoami)@$(hostname -s)"
@@ -88,6 +103,9 @@ echo '$VERSION_LINE' > VERSION
 sudo install -m 644 deploy.service /etc/systemd/system/deploy.service
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet deploy.service
+# flush to the SD card now: a power cut soon after a push otherwise leaves empty files,
+# and an empty deploy.service counts as masked, so recording would not start on boot
+sync
 echo "Installed version $VERSION on \$(hostname)"
 if ! python3 -c "import alsaaudio" 2>/dev/null; then
     echo "python3-alsaaudio is not installed, so recorder.py cannot run; use ./push.sh --provision" >&2
