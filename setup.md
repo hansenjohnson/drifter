@@ -29,7 +29,8 @@ Recording the GPS pulse-per-second alongside the hydrophone gives a GPS time mar
 
 - First confirm the audio board's second input is free and can take an unbalanced line-level signal (check the HiFiBerry documentation for the exact board in use).
 - Tap the PPS signal from the GPS hat (the net wired to GPIO4; 3.3 V, ~100 ms pulse once per second) and feed it to input 2 through a resistive divider: 10 kΩ in series, 100 Ω to ground (≈33 mV peak). Ground to the input's signal ground.
-- Set `CHANNELS="2"` and `PPS_GAIN="0"` in `deploy.sh`. Adjust the divider or `PPS_GAIN` so the pulse edge peaks around -30 dBFS in channel 2.
+- Set `CHANNELS="2"` and `PPS_GAIN="0"` in `deploy.sh`. Adjust the divider or `PPS_GAIN` so the pulse edge is clearly visible in channel 2 without clipping; anywhere from about -50 to -30 dBFS works, and lower levels mean less crosstalk.
+- Note that `ADC_GAIN` and `PPS_GAIN` are mixer steps, not dB: the PCM1863 preamp gain is -12 dB + 0.5 dB × value (range 0–104, i.e. -12 to +40 dB). So `ADC_GAIN="48"` is +12 dB, `PPS_GAIN="0"` is -12 dB (the minimum), and 24 is 0 dB. Check with `amixer -D sysdefault cget name='ADC Capture Volume'` (`dBscale-min=-12.00dB,step=0.50dB`).
 - Bench test for crosstalk: record with the hydrophone gain at its deployment setting and look for a 1 Hz click in channel 1. If present, lower the PPS level or add a small capacitor across the 100 Ω resistor to soften the edge.
 
 ## Float parts list

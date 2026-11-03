@@ -5,10 +5,10 @@ UNIT_ID=""                                      # The ID of the drifter; leave e
 GPS_DEVICE="/dev/serial0"                       # Your GPS device
 AUDIO_DEVICE="hw:CARD=sndrpihifiberry,DEV=0"    # Audio input device (hw: avoids any resampling)
 SAMPLE_RATE="44100"                             # Sample rate (44.1 kHz is standard for audio)
-CHANNELS="1"                                    # 1 = hydrophone only; 2 = hydrophone + PPS on input 2 (see setup.md)
+CHANNELS="2                                    # 1 = hydrophone only; 2 = hydrophone + PPS on input 2 (see setup.md)
 FILE_DURATION="300"                             # File duration (seconds)
-ADC_GAIN="48"                                   # ADC preamp gain for the hydrophone channel (dB)
-PPS_GAIN="0"                                    # ADC preamp gain for the PPS channel (dB, only used when CHANNELS=2)
+ADC_GAIN="48"                                   # Hydrophone preamp gain, in mixer steps: -12 dB + 0.5 dB x value (0-104), so 48 = +12 dB
+PPS_GAIN="0"                                    # PPS channel preamp gain, same steps (0 = -12 dB, the minimum; only used when CHANNELS=2)
 EXT_DIRECTORY="/external/drifter/"              # Path to external storage
 TIME_LIMIT="600"                                # Maximum time to wait for a GPS fix and time sync before starting to record (seconds)
 SCRIPT_DIR="/home/admin/drifter"                # Location of deploy.sh and recorder.py
@@ -97,7 +97,7 @@ echo "Created directory: $DATA_DIRECTORY"
 echo ""
 
 # Set gain level (left = hydrophone, right = PPS)
-echo "Setting preamp gain to $ADC_GAIN dB (hydrophone), $PPS_GAIN dB (input 2)"
+echo "Setting preamp gain to step $ADC_GAIN = $(( ADC_GAIN / 2 - 12 )) dB (hydrophone), step $PPS_GAIN = $(( PPS_GAIN / 2 - 12 )) dB (input 2)"
 amixer -D sysdefault cset name='ADC Capture Volume' $ADC_GAIN,$PPS_GAIN
 echo ""
 
