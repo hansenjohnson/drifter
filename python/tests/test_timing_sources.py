@@ -7,7 +7,7 @@ from scipy.special import sici
 
 from tdoa.io import Recording, parse_stem, parse_tim
 from tdoa.ppsdetect import find_edges, label_edges
-from tdoa.timing import file_clock
+from tdoa.timing import ALSA_TS_LATENCY_S, file_clock
 
 FS = 44100
 STEM = "001-UNIT1-2026-04-20_172000"
@@ -29,7 +29,8 @@ def test_alsa_timestamps_recover_start_and_rate(tmp_path):
     frame = periods + rng.integers(0, 300, periods.size)  # frames available beyond the period read
     late = rng.exponential(50e-6, frame.size)
     late[rng.choice(frame.size, 20, replace=False)] += 5e-3
-    t_gps = t0 + frame / fs_true + late
+    # timestamps also run a fixed latency behind the audio (ADC filter + DMA), which file_clock removes
+    t_gps = t0 + frame / fs_true + ALSA_TS_LATENCY_S + late
     clock_fast = 300e-6  # system clock reads 300 us ahead of GPS
     t_sys = t_gps + clock_fast
     with open(rec.tim_path, "w") as f:
@@ -90,3 +91,87 @@ def test_pps_channel_recovers_start_and_rate(tmp_path):
 def test_label_edges_refuses_ambiguous_coarse_time():
     assert label_edges(np.array([10.5, 11.5, 12.5])) is None
     assert np.array_equal(label_edges(np.array([10.2, 11.2, 12.2])), [10, 11, 12])
+
+
+def pps_recording(tmp_path, dur, t0, fs_of_t, stem=STEM):
+    """Two-channel recording whose ADC rate follows fs_of_t(seconds into file); PPS on channel 2."""
+    rng = np.random.default_rng(4)
+    # sample index of each instant: integrate the instantaneous rate
+    tt = np.linspace(0, dur, 2001)
+    rate = fs_of_t(tt)
+    samples = np.concatenate([[0], np.cumsum(0.5 * (rate[1:] + rate[:-1]) * np.diff(tt))])
+    n = int(samples[-1])
+    k = np.arange(n)
+    pps = np.zeros(n)
+    for sec in range(int(np.ceil(t0)), int(t0 + dur)):
+        e = np.interp(sec - t0, tt, samples)  # fractional sample of the edge
+        m = (k > e - 200) & (k < e + 200)
+        pps[m] += 0.03 * (0.5 + sici(0.9 * np.pi * (k[m] - e))[0] / np.pi)
+        pps[k >= e + 200] += 0.03
+        f = np.interp(sec - t0 + 0.1, tt, samples)
+        m = (k > f - 200) & (k < f + 200)
+        pps[m] -= 0.03 * (0.5 + sici(0.9 * np.pi * (k[m] - f))[0] / np.pi)
+        pps[k >= f + 200] -= 0.03
+    b, a = signal.butter(1, 5, "highpass", fs=FS)
+    pps = signal.lfilter(b, a, pps) + 1e-4 * rng.standard_normal(n)
+    data = np.stack([0.01 * rng.standard_normal(n), pps], axis=1)
+    sf.write(tmp_path / f"{stem}.wav", data, FS, subtype="PCM_16")
+    rec = Recording(tmp_path / f"{stem}.wav", *parse_stem(stem))
+    end = t0 + n / FS + 0.2  # coarse metadata anchor, 0.2 s off
+    os.utime(rec.wav, ns=(int(end * 1e9), int(end * 1e9)))
+    return rec, tt, samples
+
+
+def test_pps_clock_follows_drift_within_file(tmp_path):
+    # oscillator warming up: rate drifts by 1.5 ppm over the file, i.e. ~25 us of timing curvature
+    dur, t0 = 60, 1776705600.25
+    rec, tt, samples = pps_recording(tmp_path, dur, t0, lambda t: FS * (1 + (5 + 1.5 * t / dur) * 1e-6))
+    c = file_clock(rec)
+    assert c.method == "pps-audio" and c.knots is not None
+    # check midway between PPS edges, where only interpolation can be right
+    t_true = np.arange(2.5, dur - 2, 1.0)
+    s = np.interp(t_true, tt, samples)
+    assert np.abs(c.time(s) - (t0 + t_true)).max() < 2e-6
+    line = c.t0 + s / c.fs
+    assert np.abs(line - (t0 + t_true)).max() > 4e-6  # a single line could not have done this
+    assert np.allclose(c.sample(c.time(s)), s, atol=0.02)
+
+
+def test_pps_clock_is_cached_and_pending_until_computed(tmp_path, cache_dir):
+    dur, t0 = 10, 1776705600.6
+    rec, _, _ = pps_recording(tmp_path, dur, t0, lambda t: FS * (1 + 3e-6) + 0 * t)
+    fast = file_clock(rec, compute_pps=False)
+    assert fast.method == "mtime" and fast.pending
+    c = file_clock(rec)
+    assert c.method == "pps-audio" and not c.pending
+    assert any(cache_dir.rglob("*.json"))
+    cached = file_clock(rec, compute_pps=False)
+    assert cached.method == "pps-audio" and not cached.pending
+    assert cached.t0 == c.t0 and np.array_equal(cached.knots[1], c.knots[1])
+    # a changed file invalidates the entry
+    os.utime(rec.wav, ns=(1, 1))
+    assert file_clock(rec, compute_pps=False).pending
+
+
+def test_mono_recording_is_never_pending(tmp_path):
+    rec = make_rec(tmp_path, np.zeros(FS, dtype=np.int16))
+    c = file_clock(rec, compute_pps=False)
+    assert not c.pending and c.method != "pps-audio"
+
+
+def test_carried_offsets_stay_within_a_deployment_folder(tmp_path):
+    from tdoa.timing import carried_offsets
+    recs = []
+    for dep, offsets in (("dep_01", [None, 3.0]), ("dep_02", [None, None])):
+        d = tmp_path / dep
+        d.mkdir()
+        for i, off in enumerate(offsets, 1):
+            stem = f"{i:03d}-UNIT1-2026-04-20_17{i:02d}00"
+            sf.write(d / f"{stem}.wav", np.zeros(100, dtype=np.int16), FS, subtype="PCM_16")
+            if off is not None:
+                (d / f"{stem}.gps").write_text(
+                    f'{{"class":"PPS","real_sec":100,"real_nsec":0,"clock_sec":{100 + int(off)},"clock_nsec":0}}\n')
+            recs.append(Recording(d / f"{stem}.wav", *parse_stem(stem)))
+    out = {r.wav.parent.name + "/" + r.stem[:3]: v for r, v in carried_offsets(recs).items()}
+    # dep_01/001 takes the offset from dep_01/002; dep_02 has no PPS, and must not borrow dep_01's
+    assert out == {"dep_01/001": 3.0}

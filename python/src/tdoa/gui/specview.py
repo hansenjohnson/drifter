@@ -351,10 +351,28 @@ class SpecView(QWidget):
                 self.plots[u].setYRange(0, f[-1], padding=0)
             self._loaded = (t0, t1)
             msg = datetime.fromtimestamp(t0, timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
-            self.status.setText(f"{msg}, {t1 - t0:.1f} s" + (f"; no audio for unit {', '.join(missing)}" if missing else ""))
+            self.status.setText(f"{msg}, {t1 - t0:.1f} s" + (f"; no audio for unit {', '.join(missing)}" if missing else "")
+                                + self._timing_text(t0, t1))
         finally:
             self._busy = False
         self._draw_boxes()
+
+    def _timing_text(self, t0: float, t1: float) -> str:
+        """Which clock times each unit's audio in the window, and a warning if they are not comparable."""
+        parts, coarse = [], []
+        for u in self.plots:
+            ms = self.session.methods_in_window(u, t0, t1)
+            if not ms:
+                continue
+            parts.append(f"U{u} {'/'.join(ms)}")
+            if any(m.split("+")[0] not in ("pps-audio", "alsa-ts") for m in ms):
+                coarse.append(u)
+        if not parts:
+            return ""
+        text = "  ·  timing: " + ", ".join(parts)
+        if coarse and len(coarse) < len(parts):
+            text += f"  ⚠ unit {', '.join(coarse)} only has metadata timing (±50 ms or worse)"
+        return text
 
     def _levels(self) -> None:
         for img in self.images.values():

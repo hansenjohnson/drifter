@@ -10,7 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .io import GpsInfo, Recording
+from .io import GpsInfo, LogInfo, Recording
 from .timing import FileClock, carried_offsets, file_clock
 
 
@@ -22,12 +22,17 @@ class Track:
 
 
 class Session:
-    def __init__(self, recordings: list[Recording] | None = None, clock_method: str = "best"):
+    def __init__(self, recordings: list[Recording] | None = None, clock_method: str = "best",
+                 compute_pps: bool = True):
         self.recordings: list[Recording] = []
         self.clock_method = clock_method
+        # False: use PPS-channel clocks only once cached (see timing.pps_audio_clock), so loading
+        # stays fast; clocks still waiting for one have pending=True
+        self.compute_pps = compute_pps
         self.offsets: dict[str, float] = {}
         self._clocks: dict[tuple[Recording, str], FileClock | None] = {}
         self._gps: dict[Recording, GpsInfo] = {}
+        self._logs: dict[Recording, LogInfo] = {}
         self._tracks: dict[str, Track] = {}
         self._carried: dict[Recording, float] | None = None
         if recordings:
@@ -38,7 +43,7 @@ class Session:
     def add(self, recordings: list[Recording]) -> None:
         have = set(self.recordings)
         self.recordings += [r for r in recordings if r not in have]
-        self.recordings.sort(key=lambda r: (r.unit, r.number))
+        self.recordings.sort(key=lambda r: r.sort_key)
         self._tracks.clear()
         self._clocks.clear()
         self._carried = None
@@ -48,6 +53,7 @@ class Session:
         self.offsets.clear()
         self._clocks.clear()
         self._gps.clear()
+        self._logs.clear()
         self._tracks.clear()
         self._carried = None
 
@@ -68,16 +74,36 @@ class Session:
         if key not in self._clocks:
             try:
                 self._clocks[key] = (file_clock(rec, self.clock_method, gps=self.gps(rec),
-                                                carried_offset=self.carried_offsets().get(rec))
+                                                carried_offset=self.carried_offsets().get(rec),
+                                                compute_pps=self.compute_pps)
                                      if rec.has_audio else None)
             except (OSError, ValueError):
                 self._clocks[key] = None
         return self._clocks[key]
 
+    def pending(self) -> list[Recording]:
+        """Recordings whose clock is waiting for a PPS-channel clock to be computed."""
+        return [r for r in self.recordings if (c := self.clock(r)) is not None and c.pending]
+
+    def forget_clock(self, rec: Recording) -> None:
+        """Drop cached clocks for one recording (e.g. once its PPS clock has been computed)."""
+        for key in [k for k in self._clocks if k[0] == rec]:
+            del self._clocks[key]
+
     def carried_offsets(self) -> dict[Recording, float]:
         if self._carried is None:
             self._carried = carried_offsets(self.recordings, self._gps)
         return self._carried
+
+    def methods_in_window(self, unit: str, t0: float, t1: float) -> list[str]:
+        """Clock methods of the unit's recordings overlapping [t0, t1], in time order."""
+        off = self.offsets.get(unit, 0.0)
+        out = []
+        for r in self.unit_recordings(unit):
+            c = self.clock(r)
+            if c and c.t0 + off < t1 and c.t_end + off > t0 and c.method not in out:
+                out.append(c.method)
+        return out
 
     def span(self, recs: list[Recording] | None = None) -> tuple[float, float] | None:
         """GPS time covered by the given (default: all) recordings' audio."""
@@ -112,6 +138,11 @@ class Session:
         if out is None:
             return np.zeros(0, dtype=np.float32), 0.0
         return out, float(fs)
+
+    def log(self, rec: Recording) -> LogInfo:
+        if rec not in self._logs:
+            self._logs[rec] = rec.log()
+        return self._logs[rec]
 
     # --- positions -------------------------------------------------------------
 

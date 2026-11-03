@@ -14,9 +14,10 @@ uv run pytest
 uv sync --extra gui
 uv run --extra gui tdoa-gui [DEPLOYMENT_FOLDER]
 ```
-- **Files** (left): *Open folder…* scans a deployment; *Add files…* takes any mix of `.wav`/`.gps`/`.log` files (siblings are found by name). Select rows (or use *Select: files in spectrogram window / all of unit N*) and *Run detection*. Double-click a file to jump to its start.
+- **Files** (left): *Open folder…* scans a deployment (all `dep_NN` folders underneath); *Add files…* takes any mix of `.wav`/`.gps`/`.log`/`.tim` files (siblings are found by name). Each row shows the deployment folder, channel count, the **Clock** used to time it (green = PPS edges in the audio, amber = `.tim` kernel timestamps, red = metadata only) and its **±** uncertainty; hover for the ADC rate, drift and the `.log` settings (code version, gains, chrony status). Select rows (or use *Select: files in spectrogram window / all of unit N*) and *Run detection*. Double-click a file to jump to its start.
+- **PPS timing**: finding the PPS edges reads every sample, so a folder opens with the `.tim` clocks ("alsa-ts (PPS…)") and the PPS clocks are computed in the background (progress in the status bar); results are cached in `~/.cache/tdoa` (or `$TDOA_CACHE_DIR`), so reopening is instant.
 - **Map**: every unit's GPS track over an OpenStreetMap basemap (cached; untick when offline). The thick segment is the spectrogram window, markers show positions at the cursor, and the pairwise ranges at the cursor are listed below.
-- **Spectrograms**: one row per unit on a shared UTC axis, aligned by the clock model. Drag or click to move the cursor, scroll/drag to zoom and pan, ◀ ▶ or arrow keys to step. *Display offsets* shift a unit's audio by hand (display only). Detection boxes: cyan = upcall, pink = transient.
+- **Spectrograms**: one row per unit (channel 1, the hydrophone) on a shared UTC axis, aligned by the clock model. Drag or click to move the cursor, scroll/drag to zoom and pan, ◀ ▶ or arrow keys to step. *Display offsets* shift a unit's audio by hand (display only). Detection boxes: cyan = upcall, pink = transient. The status line lists the clock each unit uses in the window, and warns when some units only have metadata timing.
 - **Listen**: pick a track (or click a spectrogram row; the selected row is marked ▶) and press *Play* or Space to play from the cursor to the end of the window; Space again stops and leaves the cursor there. *Speed* works like tape speed (2-4× lifts 50-250 Hz upcalls into a range laptop speakers reproduce well), *Limit to max freq* low-passes at the spectrogram's max frequency, and *Follow* keeps playing for up to 10 minutes while paging the view. A green playhead runs across all rows and the map follows it. Uses QtMultimedia, so on Linux it plays through PulseAudio/PipeWire.
 - **Detections** (bottom): filter by kind and score; double-click to centre the spectrograms on a detection. File menu: load/export detections CSV.
 
@@ -41,12 +42,13 @@ Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--ki
 | `lat`, `lon` | buoy position at the peak, interpolated from the GPS fixes |
 
 ## Modules
-- `io.py`: readers for the `.wav` (tolerates the placeholder header arecord leaves when killed), `.log` and `.gps` files written by `src/deploy.sh`.
+- `io.py`: readers for the `.wav` (tolerates the placeholder header arecord leaves when killed), `.log`, `.gps` and `.tim` files written by `src/deploy.sh` and `src/recorder.py`.
 - `detect.py`
   - `detect_upcalls`: spectrogram correlation against a bank of upsweep kernels (Mellinger & Clark 2000) on audio decimated to 2205 Hz, then contour tracing with sweep and linearity checks to reject flat tones and broadband knocks.
   - `detect_transients`: band energy above a rolling noise floor, with hysteresis.
   - Both refine an `onset` at the full sample rate with a causal filter (synthetic knocks: ~0.1 ms error). Onsets of tonal calls are fuzzy (tens of ms) because calls fade in, so call TDOAs should come from cross-correlating the calls, not from differencing onsets.
 - `timing.py`: maps sample index to GPS time per file (see Timing below); `ppsdetect.py` finds PPS edges recorded on channel 2.
+- `cache.py`: on-disk cache for slow per-file results (PPS clocks), keyed by path, size and mtime.
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
 
 ## Timing
@@ -54,9 +56,11 @@ Each file's samples are mapped to GPS time by a linear clock (`tdoa.timing.FileC
 
 | method | needs | accuracy |
 |---|---|---|
-| `pps-audio` | GPS PPS wired into ADC input 2 (`CHANNELS=2`, see setup.md) | ~1 µs (synthetic test) |
-| `alsa-ts` | `.tim` sidecar from `src/recorder.py`, plus PPS records in the `.gps` file | ~1 µs on synthetic data with 50 µs timestamp jitter; real-world figure to be measured on a Pi |
+| `pps-audio` | GPS PPS wired into ADC input 2 (`CHANNELS=2`, see setup.md) | 0.6–0.9 µs RMS between edges on drifter2/3 (2026-11-03, held-out edges) |
+| `alsa-ts` | `.tim` sidecar from `src/recorder.py`, plus PPS records in the `.gps` file | 4–20 µs against the PPS edges on drifter2/3; timestamp jitter 2–10 µs |
 | `mtime`, `gpsd`, `name` | metadata only (recordings made with the old arecord loop) | 50 ms – 1 s; on 2026-04-20 the anchors disagreed by 200–480 ms |
+
+`pps-audio` interpolates between the once-a-second edges rather than fitting one line, because the ADC oscillator drifts within a file: on drifter3, recording from 63 s after power-up, a single line was off by up to 30 µs over 4 minutes. The startup transient at the beginning of each session (and any mislabelled edge) is rejected. The `.tim` timestamps run a constant 0.978 ms behind the audio (ADC filter + DMA, the same on both units to 1 µs); `alsa-ts` removes it so units timed by either method agree.
 
 Older recordings only have the metadata anchors, which are far from the ~1 ms needed for TDOA (1 ms is about 1.5 m of range difference). Sample indices in the output are exact, so detections remain valid whatever clock is used.
 

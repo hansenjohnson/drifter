@@ -2,7 +2,10 @@
 
 Each recording interval produces files sharing a stem:
     NNN-UNIT<id>-YYYY-MM-DD_HHMMSS.{wav,log,gps}
-plus, from recorder.py, a .tim timing sidecar.
+plus, from recorder.py, a .tim timing sidecar. recorder.py files are gapless and,
+with CHANNELS=2, carry the GPS PPS on channel 2 (channel 1 is the hydrophone).
+Every boot writes into a new deployment folder (dep_NN), and file numbers restart
+at 001 in each.
 """
 
 from __future__ import annotations
@@ -232,6 +235,16 @@ class Recording:
         return self.wav.stem
 
     @property
+    def deployment(self) -> str:
+        """Name of the folder holding the files (deploy.sh starts a new dep_NN on every boot)."""
+        return self.wav.parent.name
+
+    @property
+    def sort_key(self) -> tuple:
+        # file numbers restart in each deployment folder, so order by folder first
+        return (self.unit, str(self.wav.parent), self.number)
+
+    @property
     def log_path(self) -> Path:
         return self.wav.with_suffix(".log")
 
@@ -264,7 +277,7 @@ class Recording:
 
 
 def scan(root: str | os.PathLike, include_gps_only: bool = False) -> list[Recording]:
-    """Find drifter recordings under root, sorted by unit then file number.
+    """Find drifter recordings under root, sorted by unit, deployment folder and file number.
 
     Recordings with an empty wav are skipped unless include_gps_only is set and a .gps file exists.
     """
@@ -279,7 +292,7 @@ def scan(root: str | os.PathLike, include_gps_only: bool = False) -> list[Record
         rec = Recording(p.with_suffix(".wav"), num, unit, t)
         if rec.has_audio or (include_gps_only and rec.gps_path.exists()):
             recs.append(rec)
-    return sorted(recs, key=lambda r: (r.unit, r.number))
+    return sorted(recs, key=lambda r: r.sort_key)
 
 
 def from_paths(paths) -> list[Recording]:
@@ -297,4 +310,4 @@ def from_paths(paths) -> list[Recording]:
             continue
         wav = p.with_suffix(".wav")
         recs[wav] = Recording(wav, num, unit, t)
-    return sorted(recs.values(), key=lambda r: (r.unit, r.number))
+    return sorted(recs.values(), key=lambda r: r.sort_key)

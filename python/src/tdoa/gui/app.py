@@ -9,8 +9,8 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import pyqtgraph as pg
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QThread, Signal
-from PySide6.QtGui import QAction, QKeySequence, QShortcut
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
                                QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
                                QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
@@ -20,7 +20,7 @@ from ..detect import TransientParams, UpcallParams
 from ..io import Recording, from_paths, scan
 from ..pipeline import COLUMNS, Config, process_safe, read_csv, write_csv
 from ..session import Session
-from ..timing import METHODS
+from ..timing import METHODS, FileClock, file_clock
 from .mapview import MapView
 from .specview import SpecView, detection_times
 
@@ -41,6 +41,57 @@ def normalize(row: dict) -> dict:
 
 def utc(t: float, fmt: str = "%Y-%m-%d %H:%M:%S") -> str:
     return datetime.fromtimestamp(t, timezone.utc).strftime(fmt)
+
+
+def seconds_text(s: float) -> str:
+    """Short human form of a small time, e.g. '0.7 µs', '20 µs', '50 ms'."""
+    if s < 10e-6:
+        return f"{s * 1e6:.1f} µs"
+    if s < 1e-3:
+        return f"{s * 1e6:.0f} µs"
+    return f"{s * 1e3:.0f} ms" if s < 1 else f"{s:.1f} s"
+
+
+# Clock column colours: PPS edges in the audio, kernel timestamps, then metadata-only anchors
+CLOCK_COLOURS = {"pps-audio": QColor(76, 175, 80, 110), "alsa-ts": QColor(255, 193, 7, 110)}
+METADATA_COLOUR = QColor(244, 67, 54, 110)
+CLOCK_HELP = {
+    "pps-audio": "GPS PPS edges recorded on channel 2, interpolated between edges (~1 µs)",
+    "alsa-ts": "kernel capture timestamps from the .tim sidecar, via the .gps PPS records (~10-20 µs)",
+    "mtime": "metadata only: wav modification time (~50 ms)",
+    "gpsd": "metadata only: gpsd device activation time (~0.2 s)",
+    "name": "metadata only: file name timestamp (~1 s)",
+}
+
+
+def clock_colour(method: str) -> QColor:
+    return CLOCK_COLOURS.get(method.split("+")[0], METADATA_COLOUR)
+
+
+# --- PPS clock worker ----------------------------------------------------------
+
+class ClockWorker(QThread):
+    """Computes PPS-channel clocks (slow: reads every sample of channel 2) into the disk cache."""
+    done = Signal(object, int, int)  # recording, files done, total
+
+    def __init__(self, recs: list[Recording], carried: dict[Recording, float]):
+        super().__init__()
+        self.recs, self.carried = recs, carried
+        self._stop = False
+
+    def stop(self) -> None:
+        self._stop = True
+
+    def run(self) -> None:
+        for i, rec in enumerate(self.recs, 1):
+            if self._stop:
+                return
+            try:
+                # computes and caches; the session then picks the result up from the cache
+                file_clock(rec, "pps-audio", carried_offset=self.carried.get(rec))
+            except (OSError, ValueError):
+                pass
+            self.done.emit(rec, i, len(self.recs))
 
 
 # --- detection worker --------------------------------------------------------
@@ -120,14 +171,20 @@ class DetectionFilter(QSortFilterProxyModel):
 # --- main window -------------------------------------------------------------
 
 class MainWindow(QMainWindow):
-    FILE_HEADERS = ["Unit", "#", "Start (UTC)", "Dur (s)", "Audio", "GPS", "Detections"]
+    FILE_HEADERS = ["Unit", "Folder", "#", "Start (UTC)", "Dur (s)", "Ch", "Clock", "±", "GPS", "Detections"]
+    COL_CLOCK, COL_UNC = 6, 7
 
     def __init__(self):
         super().__init__()
         self.setWindowTitle("Drifter TDOA viewer")
-        self.session = Session()
+        # PPS-channel clocks are slow to compute, so load with the cached ones and fill in the rest
+        # in the background (ClockWorker)
+        self.session = Session(compute_pps=False)
         self.detections: list[dict] = []
         self.worker: DetectWorker | None = None
+        self.clock_worker: ClockWorker | None = None
+        self._clock_refresh = QTimer(self, singleShot=True, interval=1500)
+        self._clock_refresh.timeout.connect(self._clocks_updated)
 
         # files
         self.files = QTableWidget(0, len(self.FILE_HEADERS))
@@ -154,8 +211,8 @@ class MainWindow(QMainWindow):
         self.tr_thr = QDoubleSpinBox(decimals=1, minimum=0, maximum=80, value=TransientParams.threshold_db, suffix=" dB")
         self.clock = QComboBox()
         self.clock.addItems(["best", *METHODS])
-        self.clock.setToolTip("How each file's samples are timed; 'best' uses the most accurate source "
-                              "available per file (see tdoa.timing)")
+        self.clock.setToolTip("How each file's samples are timed. 'best' uses the most accurate source "
+                              "available per file:\n" + "\n".join(f"  {m}: {h}" for m, h in CLOCK_HELP.items()))
         self.clock.currentTextChanged.connect(self._clock_changed)
         self.run_b = QPushButton("Run detection on selected files")
         self.run_b.clicked.connect(self.run_detection)
@@ -249,7 +306,7 @@ class MainWindow(QMainWindow):
         main = QSplitter(Qt.Horizontal)
         main.addWidget(left)
         main.addWidget(right)
-        main.setSizes([500, 1500])
+        main.setSizes([720, 1280])
         self.setCentralWidget(main)
 
         self._menus()
@@ -282,11 +339,12 @@ class MainWindow(QMainWindow):
             self.load(scan(d, include_gps_only=True))
 
     def add_files(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(self, "Add recordings", "", "Drifter files (*.wav *.gps *.log)")
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add recordings", "", "Drifter files (*.wav *.gps *.log *.tim)")
         if paths:
             self.load(from_paths(paths), replace=False)
 
     def clear(self) -> None:
+        self._stop_clock_worker()
         self.session.clear()
         self.detections = []
         self._refresh()
@@ -296,6 +354,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "No recordings", "No drifter .wav or .gps files were found.")
             return
         QApplication.setOverrideCursor(Qt.WaitCursor)
+        self._stop_clock_worker()
         try:
             if replace:
                 self.session.clear()
@@ -307,6 +366,45 @@ class MainWindow(QMainWindow):
             self._initial_window()
         finally:
             QApplication.restoreOverrideCursor()
+        self._start_clock_worker()
+
+    # --- PPS clocks in the background --------------------------------------------
+
+    def _start_clock_worker(self) -> None:
+        self._stop_clock_worker()
+        pending = self.session.pending()
+        if not pending:
+            return
+        self.clock_worker = ClockWorker(pending, self.session.carried_offsets())
+        self.clock_worker.done.connect(self._clock_done)
+        self.clock_worker.finished.connect(self._clock_worker_finished)
+        self.clock_worker.start()
+
+    def _stop_clock_worker(self) -> None:
+        if self.clock_worker:
+            self.clock_worker.done.disconnect(self._clock_done)
+            self.clock_worker.stop()
+            self.clock_worker.wait()
+            self.clock_worker = None
+
+    def _clock_done(self, rec: Recording, i: int, n: int) -> None:
+        self.session.forget_clock(rec)
+        self._update_file_row(rec)
+        self.statusBar().showMessage(f"Timing files from their PPS channel: {i} / {n}…")
+        if not self._clock_refresh.isActive():
+            self._clock_refresh.start()  # redraw the spectrograms at most every 1.5 s
+
+    def _clock_worker_finished(self) -> None:
+        self.clock_worker = None
+        self._clock_refresh.stop()
+        self._clocks_updated()
+        n = sum(1 for r in self.session.recordings if (c := self.session.clock(r)) and c.method == "pps-audio")
+        self.statusBar().showMessage(f"{len(self.session.recordings)} recordings from {len(self.session.units)} "
+                                     f"units; {n} timed from their PPS channel")
+
+    def _clocks_updated(self) -> None:
+        self.spec.reload()
+        self.map.set_session(self.session)
 
     def _refresh(self) -> None:
         self.map.set_session(self.session)
@@ -345,8 +443,12 @@ class MainWindow(QMainWindow):
         self.files.setRowCount(len(self.session.recordings))
         for i, r in enumerate(self.session.recordings):
             c = self.session.clock(r)
-            vals = [r.unit, f"{r.number:03d}", utc(c.t0 if c else r.name_time),
-                    f"{c.n_frames / c.fs:.1f}" if c else "", "yes" if r.has_audio else "no",
+            try:
+                ch = str(r.info().channels) if r.has_audio else "–"
+            except (OSError, ValueError):
+                ch = "?"
+            vals = [r.unit, r.deployment, f"{r.number:03d}", utc(c.t0 if c else r.name_time),
+                    f"{c.n_frames / c.fs:.1f}" if c else "", ch, "", "",
                     "yes" if r.gps_path.exists() else "no",
                     f"{counts.get(r.stem, 0)} upcalls" if r.stem in done else ""]
             for j, v in enumerate(vals):
@@ -354,8 +456,50 @@ class MainWindow(QMainWindow):
                 if j == 0:
                     it.setData(Qt.UserRole, r)
                 self.files.setItem(i, j, it)
+            self._set_clock_cells(i, r, c)
         self.files.setSortingEnabled(True)
-        self.files.sortItems(0, Qt.AscendingOrder)  # stable, so file numbers stay in order within a unit
+        self.files.sortItems(0, Qt.AscendingOrder)  # stable, so folders and file numbers stay in order
+
+    def _set_clock_cells(self, row: int, rec: Recording, c: FileClock | None) -> None:
+        clock_it, unc_it = self.files.item(row, self.COL_CLOCK), self.files.item(row, self.COL_UNC)
+        if c is None:
+            clock_it.setText("")
+            unc_it.setText("")
+            return
+        clock_it.setText(c.method + (" (PPS…)" if c.pending else ""))
+        clock_it.setBackground(QBrush(clock_colour(c.method)))
+        unc_it.setText(seconds_text(c.uncertainty_s))
+        tip = [f"<b>{rec.stem}</b> ({rec.deployment})",
+               f"Clock: {c.method}: {CLOCK_HELP.get(c.method.split('+')[0], '')}",
+               f"Uncertainty of sample times: ±{seconds_text(c.uncertainty_s)}",
+               f"ADC sample rate: {c.fs:.3f} Hz ({(c.fs / round(c.fs) - 1) * 1e6:+.2f} ppm)"]
+        if c.method.startswith("pps-audio"):
+            tip.append(f"Drift within file (RMS from a straight line): {seconds_text(c.residual_s)}")
+        if c.method.endswith("+carried"):
+            tip.append("Recorded before the GPS set the Pi's clock; offset carried from a later file")
+        if c.pending:
+            tip.append("<i>Computing a clock from the PPS channel in the background…</i>")
+        log = self.session.log(rec)
+        if log.params:
+            keys = ("CODE_VERSION", "CHANNELS", "ADC_GAIN", "PPS_GAIN", "SAMPLE_RATE", "FILE_DURATION")
+            tip += ["", "From the .log:"] + [f"&nbsp;&nbsp;{k}={log.params[k]}" for k in keys if k in log.params]
+        if log.volts is not None:
+            tip.append(f"&nbsp;&nbsp;Pi core voltage: {log.volts:.3f} V")
+        if log.leap_status:
+            tip.append(f"&nbsp;&nbsp;chrony leap status: {log.leap_status}")
+        html = "<br>".join(tip)
+        for j in range(self.files.columnCount()):
+            self.files.item(row, j).setToolTip(html)
+
+    def _update_file_row(self, rec: Recording) -> None:
+        for row in range(self.files.rowCount()):
+            if self.files.item(row, 0).data(Qt.UserRole) == rec:
+                c = self.session.clock(rec)
+                self._set_clock_cells(row, rec, c)
+                if c:
+                    self.files.item(row, 3).setText(utc(c.t0))
+                    self.files.item(row, 4).setText(f"{c.n_frames / c.fs:.1f}")
+                return
 
     def selected_recordings(self) -> list[Recording]:
         rows = {i.row() for i in self.files.selectedIndexes()}
@@ -486,6 +630,7 @@ class MainWindow(QMainWindow):
         self.session.clock_method = method
         self._fill_files()
         self.spec.reload()
+        self._start_clock_worker()
 
     def keyPressEvent(self, e) -> None:
         if e.key() in (Qt.Key_Left, Qt.Key_Right) and not self.files.hasFocus() and not self.det_table.hasFocus():
@@ -495,6 +640,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e) -> None:
         self.spec.stop_playback()
+        self._stop_clock_worker()
         if self.worker:
             self.worker.stop()
             self.worker.wait(5000)
