@@ -17,6 +17,8 @@ dependencies = [
 [project.scripts]
 tdoa-detect = "tdoa.cli:main"
 tdoa-gui = "tdoa.gui.app:main"
+tdoa-stream-rx = "tdoa.stream.rx:main"
+tdoa-stream-tx = "tdoa.stream.tx:main"
 
 [project.optional-dependencies]
 gui = [

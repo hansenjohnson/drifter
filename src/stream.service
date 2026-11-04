@@ -1,0 +1,18 @@
+[Unit]
+Description=Drifter live audio and status streaming (tdoa.stream.tx)
+After=deploy.service gpsd.service chrony.service
+
+[Service]
+# push.sh copies python/src/tdoa/stream to /home/admin/drifter/py; set STREAM_DEST in stream.env
+Environment=PYTHONPATH=/home/admin/drifter/py
+Environment=STREAM_DEST=127.0.0.1:5600
+EnvironmentFile=-/home/admin/drifter/stream.env
+ExecStart=/usr/bin/python3 -m tdoa.stream.tx --dest ${STREAM_DEST}
+Restart=always
+RestartSec=10
+# recording comes first
+Nice=10
+User=admin
+
+[Install]
+WantedBy=multi-user.target

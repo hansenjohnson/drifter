@@ -16,3 +16,6 @@ cad
 docs
 wrk
 !python/tests/
+
+# Python bytecode (tests import src/recorder.py)
+__pycache__/

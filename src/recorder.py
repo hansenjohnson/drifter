@@ -13,6 +13,11 @@ disciplines to GPS via PPS) the ADC had captured up to frame `frame` of this fil
 A linear fit of frame against time gives each file's start time and true sample
 rate; see python/src/tdoa/timing.py.
 
+With --tap HOST:PORT every chunk read from the ADC is also sent as one UDP datagram
+(frames as written to the wav, plus the matching timestamp and file position) for live
+streaming by tdoa.stream.tx; see python/src/tdoa/stream/protocol.py. Sending never
+blocks or raises: if nobody listens the datagrams are simply dropped.
+
 Requires python3-alsaaudio >= 0.10 (for htimestamp).
 """
 
@@ -20,6 +25,8 @@ import argparse
 import array
 import os
 import signal
+import socket
+import struct
 import subprocess
 import sys
 import threading
@@ -34,6 +41,13 @@ except ImportError:
 
 if not hasattr(alsaaudio.PCM, "htimestamp"):
     sys.exit("python3-alsaaudio is too old: PCM.htimestamp() needs version 0.10 or later")
+
+
+# Tap datagram header; must match TAP_HEADER in python/src/tdoa/stream/protocol.py (tested there):
+# magic, version, channels, unit, rate, frames_per_file, file_number, frame_in_file, stream_frame,
+# ts_frame, ts_sec, ts_nsec, avail, xruns, tap_drops
+TAP_HEADER = struct.Struct("<4sBB8sIIIIQQqIiII")
+TAP_MAGIC, TAP_VERSION = b"DRTP", 1
 
 
 def log(msg):
@@ -76,6 +90,15 @@ class Recorder:
         self.last_ts = None      # (frame index since stream start, time) of the latest timestamp
         self.log_threads = []
         self.last_flush = 0.0
+        self.xruns = 0           # ALSA overruns since the capture started
+        self.tap = self.tap_addr = None
+        self.tap_drops = 0
+        if a.tap:
+            host, _, port = a.tap.rpartition(":")
+            self.tap_addr = (host or "127.0.0.1", int(port))
+            self.tap = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            self.tap.setblocking(False)
+            self.tap_unit = a.unit.encode("ascii", errors="replace")[:8]
 
     # --- capture ---------------------------------------------------------------
 
@@ -97,6 +120,7 @@ class Recorder:
             if n < 0:
                 # overrun: samples were lost, so the timeline breaks; start a new file
                 log(f"ALSA overrun ({n}) in file {self.number - 1:03d} at frame {self.file_frames}")
+                self.xruns += 1
                 if self.tim:
                     self.tim.write(f"# xrun at frame {self.file_frames}\n")
                 self.close_file()
@@ -110,15 +134,32 @@ class Recorder:
             if t > 0:
                 # at time t the ADC had captured this chunk plus `avail` frames not yet read
                 self.last_ts = (self.written + n + avail, t)
-            self.write(self.select_channels(data[: n * self.capture_bytes_per_frame]))
+            frames = self.select_channels(data[: n * self.capture_bytes_per_frame])
+            # where the chunk's first frame lands: the next file if none is open yet
+            start = self.written
+            file_pos = (self.number, 0) if self.wav is None else (self.number - 1, self.file_frames)
+            self.write(frames)
             if t > 0 and self.tim:
                 self.tim.write(f"{self.last_ts[0] - self.file_start},{sec},{nsec},{avail}\n")
+            if self.tap is not None:
+                ts = (self.last_ts[0], sec, nsec, avail) if t > 0 else (0, 0, 0, 0)
+                self.send_tap(frames, start, file_pos, ts)
             now = time.monotonic()
             if now - self.last_flush >= 1.0:
                 self.flush()
                 self.last_flush = now
         self.close_file()
         pcm.close()
+
+    def send_tap(self, frames, start, file_pos, ts):
+        """One tap datagram for this chunk; never blocks or raises (recording comes first)."""
+        try:
+            head = TAP_HEADER.pack(TAP_MAGIC, TAP_VERSION, self.a.channels, self.tap_unit, self.a.rate,
+                                   self.frames_per_file, file_pos[0], file_pos[1], start, *ts,
+                                   self.xruns, self.tap_drops)
+            self.tap.sendto(head + frames, self.tap_addr)
+        except (OSError, struct.error):
+            self.tap_drops += 1
 
     def select_channels(self, data):
         """Keep the first `channels` of each captured frame (the hw device delivers both ADC inputs)."""
@@ -198,7 +239,7 @@ class Recorder:
         params = dict(UNIT_ID=a.unit, GPS_DEVICE=a.gps_device, AUDIO_DEVICE=a.device, SAMPLE_RATE=a.rate,
                       CHANNELS=a.channels, ADC_GAIN=a.gain, PPS_GAIN=a.pps_gain, FILE_DURATION=a.duration,
                       DATA_DIRECTORY=a.dir, TIME_LIMIT=a.time_limit,
-                      LOCAL_TIMEZONE=time.strftime("%Z"), CODE_VERSION=self.version)
+                      LOCAL_TIMEZONE=time.strftime("%Z"), CODE_VERSION=self.version, STREAM_TAP=a.tap or "off")
         text = [f"## Log for files beginning at: {stamp} ##", f"File number: {number:03d}", "",
                 "Using the following parameters:"]
         text += [f"    {k}={v}" for k, v in params.items()]
@@ -246,6 +287,8 @@ def main():
     ap.add_argument("--periods", type=int, default=16, help="ALSA periods per buffer")
     ap.add_argument("--start-number", type=int, default=1)
     ap.add_argument("--no-gps", dest="gps", action="store_false", help="do not run gpspipe")
+    ap.add_argument("--tap", default="", metavar="HOST:PORT",
+                    help="also send each captured chunk here over UDP, for live streaming (empty = off)")
     # recorded in the .log only
     ap.add_argument("--gain", default="")
     ap.add_argument("--pps-gain", default="")

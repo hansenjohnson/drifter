@@ -6,20 +6,21 @@
 #   ./push.sh --no-restart drifter2     # copy files but leave a running recording alone
 #   ./push.sh --provision drifter3      # first set up drivers, packages, gpsd and chrony
 #
-# For each Pi it copies deploy.sh, recorder.py, provision.sh and deploy.service to
-# /home/admin/drifter/, installs and enables the service, and writes a VERSION file (the git
-# commit of this repo, recorded in every .log). It then restarts the service and shows the
-# start of its log. Restarting stops any recording in progress; the new run starts a new
-# dep_NN folder. With --provision it runs provision.sh first and reboots the Pi if needed.
+# For each Pi it copies deploy.sh, recorder.py, provision.sh and the services to /home/admin/drifter/
+# (and the live-streaming code, python/src/tdoa/stream, to /home/admin/drifter/py/), installs and
+# enables deploy.service, installs stream.service without enabling it, and writes a VERSION file
+# (the git commit of this repo, recorded in every .log). It then restarts recording and shows the
+# start of its log; the new run starts a new dep_NN folder. With --provision it runs provision.sh
+# first and reboots the Pi if needed.
 
 set -euo pipefail
 
 REMOTE_USER="admin"
 REMOTE_DIR="/home/admin/drifter"    # must match deploy.service and SCRIPT_DIR in deploy.sh
 REPO="$(cd "$(dirname "$0")" && pwd)"
-FILES=(deploy.sh recorder.py provision.sh deploy.service)
+FILES=(deploy.sh recorder.py provision.sh deploy.service stream.service)
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 RESTART=1
 PROVISION=0
@@ -78,8 +79,11 @@ push_one() {
     if [[ "$host" == *:* ]]; then rsync_dest="$user@[$host]"; else rsync_dest="$dest"; fi
 
     echo "==> $dest"
-    ssh "${SSH_OPTS[@]}" "$dest" "mkdir -p $REMOTE_DIR"
+    ssh "${SSH_OPTS[@]}" "$dest" "mkdir -p $REMOTE_DIR/py"
     (cd "$REPO/src" && rsync -rtv -e "ssh ${SSH_OPTS[*]}" "${FILES[@]}" "$rsync_dest:$REMOTE_DIR/")
+    # live streaming (tdoa.stream: standard library + numpy only, so it runs on the Pi as is)
+    (cd "$REPO/python/src" && rsync -rtvR --delete --exclude __pycache__ -e "ssh ${SSH_OPTS[*]}" \
+        tdoa/__init__.py tdoa/stream/ "$rsync_dest:$REMOTE_DIR/py/")
 
     if [ "$PROVISION" -eq 1 ]; then
         echo "Provisioning (drivers, packages, gpsd, chrony)..."
@@ -101,6 +105,9 @@ cd $REMOTE_DIR
 chmod +x deploy.sh recorder.py provision.sh
 echo '$VERSION_LINE' > VERSION
 sudo install -m 644 deploy.service /etc/systemd/system/deploy.service
+# streaming is started by hand for now (sudo systemctl start stream); its destination is in stream.env
+sudo install -m 644 stream.service /etc/systemd/system/stream.service
+[ -f stream.env ] || echo "STREAM_DEST=127.0.0.1:5600" > stream.env
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet deploy.service
 # flush to the SD card now: a power cut soon after a push otherwise leaves empty files,
@@ -111,6 +118,7 @@ if ! python3 -c "import alsaaudio" 2>/dev/null; then
     echo "python3-alsaaudio is not installed, so recorder.py cannot run; use ./push.sh --provision" >&2
     exit 1
 fi
+python3 -c "import numpy" 2>/dev/null || echo "Warning: python3-numpy is missing, so live streaming cannot run; use ./push.sh --provision" >&2
 EOF
 
     if [ "$reboot" -eq 1 ]; then

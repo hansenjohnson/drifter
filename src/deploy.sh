@@ -12,6 +12,7 @@ PPS_GAIN="0"                                    # PPS channel preamp gain, same 
 EXT_DIRECTORY="/external/drifter/"              # Path to external storage
 TIME_LIMIT="600"                                # Maximum time to wait for a GPS fix and time sync before starting to record (seconds)
 SCRIPT_DIR="/home/admin/drifter"                # Location of deploy.sh and recorder.py
+STREAM_TAP="127.0.0.1:5700"                     # Live-streaming tap: recorder.py copies the audio here for stream_tx (empty = off)
 STARTUP_LOG="$SCRIPT_DIR/log.txt"               # Initial path to startup log file
 
 # Derive the unit ID from the hostname: a leading "drifter" is dropped (drifter2 -> 2,
@@ -54,6 +55,7 @@ echo "    FILE_DURATION=$FILE_DURATION"
 echo "    EXT_DIRECTORY=$EXT_DIRECTORY"
 echo "    TIME_LIMIT=$TIME_LIMIT"
 echo "    LOCAL_TIMEZONE=$(date +%Z)"
+echo "    STREAM_TAP=${STREAM_TAP:-off}"
 echo "    CODE_VERSION=$(head -n 1 "$SCRIPT_DIR/VERSION" 2>/dev/null || echo unknown)"
 echo ""
 
@@ -223,4 +225,5 @@ exec python3 "$SCRIPT_DIR/recorder.py" \
     --gain "$ADC_GAIN" \
     --pps-gain "$PPS_GAIN" \
     --gps-device "$GPS_DEVICE" \
-    --time-limit "$TIME_LIMIT"
+    --time-limit "$TIME_LIMIT" \
+    --tap "$STREAM_TAP"

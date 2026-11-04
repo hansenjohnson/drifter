@@ -360,3 +360,12 @@ Enable this script as follows (run this after every modification):
 Test
 - Start recording using this job: `sudo systemctl start deploy.service`
 - Reboot the Pi and confirm recording starts automatically
+
+12. Live streaming (optional)
+
+`push.sh` installs `stream.service`, which sends live audio and status (see `python/README.md`, "Live streaming"). It is not enabled by default. To stream to a laptop on the same network:
+```
+echo "STREAM_DEST=<laptop IP>:5600" > /home/admin/drifter/stream.env
+sudo systemctl start stream     # 'enable' to stream from boot; 'stop' to stop
+```
+and on the laptop run `uv run tdoa-stream-rx` in `python/`.

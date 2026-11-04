@@ -48,6 +48,8 @@ import numpy as np
 
 from . import cache
 from .io import GpsInfo, LogInfo, Recording, TimInfo, WavInfo
+# how far the .tim kernel timestamps run behind the audio (measured; shared with live streaming)
+from .stream.clock import ALSA_TS_LATENCY_S
 from .ppsdetect import find_edges, label_edges
 
 # Anchors in order of preference; file_clock() falls back along this list.
@@ -59,10 +61,6 @@ ANCHOR_UNCERTAINTY_S = {"mtime": 0.05, "gpsd": 0.2, "name": 1.0}
 # Fitted anchors are rejected if the fitted sample rate is further than this from nominal.
 MAX_RATE_ERROR = 1e-3
 
-# How far the .tim kernel timestamps run behind the audio: the PPS edge in channel 2 is
-# 0.978 ms earlier than the .tim fit predicts (measured on drifter2 and drifter3,
-# 2026-11-03, 0.978 and 0.979 ms; HiFiBerry PCM1863 at 44.1 kHz, 1024-frame periods).
-ALSA_TS_LATENCY_S = 0.978e-3
 # Realistic floor for the uncertainty of an alsa-ts t0: against the PPS edges the two
 # units differed by 16 us after the latency correction, with 2-10 us timestamp jitter.
 ALSA_TS_UNCERTAINTY_S = 20e-6

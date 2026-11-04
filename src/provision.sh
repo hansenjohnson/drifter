@@ -15,7 +15,7 @@ set -euo pipefail
 DRIFTER_USER="admin"
 CONFIG=/boot/firmware/config.txt
 CMDLINE=/boot/firmware/cmdline.txt
-PACKAGES=(gpsd gpsd-clients pps-tools chrony exfat-fuse exfatprogs python3-alsaaudio rsync)
+PACKAGES=(gpsd gpsd-clients pps-tools chrony exfat-fuse exfatprogs python3-alsaaudio python3-numpy rsync)
 
 REBOOT=0
 changed() { echo "  changed: $*"; }

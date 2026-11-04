@@ -41,6 +41,23 @@ Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--ki
 | `clock_method`, `clock_uncertainty_s` | anchor used to time the file and its rough 1-sigma uncertainty |
 | `lat`, `lon` | buoy position at the peak, interpolated from the GPS fixes |
 
+## Live streaming
+Real-time audio and status from the buoys to the boat, for up to several buoys at once (the radio link, wfb-ng, comes later; for now it runs over ordinary Wi-Fi/UDP).
+
+```
+recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  UDP  ->  tdoa-stream-rx (laptop, port 5600)
+```
+- `recorder.py` copies every captured chunk to a local UDP tap (`STREAM_TAP` in `deploy.sh`, on by default; it never blocks or affects recording).
+- `stream_tx` (`tdoa.stream.tx`, runs on the Pi as `stream.service`) decimates channel 1 to 8820 Hz (flat to ~3.8 kHz), and sends 20 ms packets (~141 kbps per buoy) stamped with the GPS time of their first sample and their position in the recorded file, plus a status packet every 5 s (GPS fix, chrony/PPS lock, core voltage and throttling flags, temperature, free disk, recorder file and overruns).
+- On the Pi: put the laptop's address in `/home/admin/drifter/stream.env` (`STREAM_DEST=192.168.1.121:5600`) and `sudo systemctl start stream` (`enable` it to stream from boot). `push.sh` installs the service but does not enable it.
+- On the laptop: `uv run tdoa-stream-rx` shows a live table of all units; `--out DIR` saves each unit's audio (wav + per-packet timing CSV), `stats.csv` and `status.jsonl`; `--play UNIT` listens through `aplay`.
+- `tdoa-stream-tx --source test --unit 9 --dest 127.0.0.1:5600` sends a synthetic signal from any machine, for testing without a recorder.
+- For the future GUI, `tdoa.stream.rx.Receiver` hands out contiguous `Block`s (samples, GPS time of the first sample, rate, a valid flag for zero-filled gaps) per unit, plus the latest status, from a background thread.
+
+Measured on drifter2 and drifter3, 2026-11-03, over the house Wi-Fi: 0% packet loss, ~30 ms from capture to the laptop, streamed samples identical to the recording (filtered the same way), and real-time timestamps within -6 to +14 µs of the offline `pps-audio` clock. On the Pi 3B+ the sender uses ~9% of one core, and the recorder 2% (1.3% without the tap).
+
+The `tdoa.stream` package only uses the standard library and numpy, because `push.sh` copies it to the Pis (`/home/admin/drifter/py`), which have no scipy.
+
 ## Modules
 - `io.py`: readers for the `.wav` (tolerates the placeholder header arecord leaves when killed), `.log`, `.gps` and `.tim` files written by `src/deploy.sh` and `src/recorder.py`.
 - `detect.py`
@@ -48,6 +65,7 @@ Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--ki
   - `detect_transients`: band energy above a rolling noise floor, with hysteresis.
   - Both refine an `onset` at the full sample rate with a causal filter (synthetic knocks: ~0.1 ms error). Onsets of tonal calls are fuzzy (tens of ms) because calls fade in, so call TDOAs should come from cross-correlating the calls, not from differencing onsets.
 - `timing.py`: maps sample index to GPS time per file (see Timing below); `ppsdetect.py` finds PPS edges recorded on channel 2.
+- `stream/`: live streaming: `protocol.py` (wire formats), `dsp.py` (streaming decimator), `clock.py` (real-time capture clock), `status.py`, `tx.py`, `rx.py`.
 - `cache.py`: on-disk cache for slow per-file results (PPS clocks), keyed by path, size and mtime.
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
 
