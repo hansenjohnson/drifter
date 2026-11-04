@@ -42,14 +42,15 @@ Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--ki
 | `lat`, `lon` | buoy position at the peak, interpolated from the GPS fixes |
 
 ## Live streaming
-Real-time audio and status from the buoys to the boat, for up to several buoys at once (the radio link, wfb-ng, comes later; for now it runs over ordinary Wi-Fi/UDP).
+Real-time audio and status from the buoys to the boat, for up to several buoys at once, over the wfb-ng radio link (setup.md step 13) or any UDP network.
 
 ```
-recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  UDP  ->  tdoa-stream-rx (laptop, port 5600)
+recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  wfb_tx  ~radio~  wfb_rx  ->  tdoa-stream-rx (laptop, port 5600)
 ```
 - `recorder.py` copies every captured chunk to a local UDP tap (`STREAM_TAP` in `deploy.sh`, on by default; it never blocks or affects recording).
 - `stream_tx` (`tdoa.stream.tx`, runs on the Pi as `stream.service`) decimates channel 1 to 8820 Hz (flat to ~3.8 kHz), and sends 20 ms packets (~141 kbps per buoy) stamped with the GPS time of their first sample and their position in the recorded file, plus a status packet every 5 s (GPS fix, chrony/PPS lock, core voltage and throttling flags, temperature, free disk, recorder file and overruns).
-- On the Pi: put the laptop's address in `/home/admin/drifter/stream.env` (`STREAM_DEST=192.168.1.121:5600`) and `sudo systemctl start stream` (`enable` it to stream from boot). `push.sh` installs the service but does not enable it.
+- On the Pi: with the radio installed, `stream.service` runs from boot and sends to wfb_tx (`STREAM_DEST=127.0.0.1:5600` in `/home/admin/drifter/stream.env`). Without it, put the laptop's address there (e.g. `192.168.1.121:5600`) and `sudo systemctl start stream`.
+- On the laptop, with the radio: `src/wfb-rx.sh` (one wfb_rx per buoy, radio ports 1-4) forwards to port 5600.
 - On the laptop: `uv run tdoa-stream-rx` shows a live table of all units; `--out DIR` saves each unit's audio (wav + per-packet timing CSV), `stats.csv` and `status.jsonl`; `--play UNIT` listens through `aplay`.
 - `tdoa-stream-tx --source test --unit 9 --dest 127.0.0.1:5600` sends a synthetic signal from any machine, for testing without a recorder.
 - For the future GUI, `tdoa.stream.rx.Receiver` hands out contiguous `Block`s (samples, GPS time of the first sample, rate, a valid flag for zero-filled gaps) per unit, plus the latest status, from a background thread.

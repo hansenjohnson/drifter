@@ -369,3 +369,12 @@ echo "STREAM_DEST=<laptop IP>:5600" > /home/admin/drifter/stream.env
 sudo systemctl start stream     # 'enable' to stream from boot; 'stop' to stop
 ```
 and on the laptop run `uv run tdoa-stream-rx` in `python/`.
+
+13. wfb-ng radio link (optional; Alfa AWUS036ACH / RTL8812AU)
+
+The buoys broadcast their live stream to the boat with [wfb-ng](https://github.com/svpcom/wfb-ng): no association, forward error correction, one radio port per buoy (its unit number). `src/install-wfb.sh` installs the patched RTL8812AU driver wfb-ng needs (via DKMS, so kernel updates rebuild it), turns off the driver's USB 3 mode switch (the adapter drops off the bus when it tries it) and blocks the in-tree `rtw88_8812au` driver, builds wfb-ng, and writes the radio settings to `/etc/default/drifter-wfb` (channel 165 = 5825 MHz, power index 20 of 63; keep the power within FCC limits in the field).
+
+- Keys (once, on the laptop): `wfb_keygen` writes `drone.key` and `gs.key`; keep both in `~/.config/drifter/wfb/` (not in the repo). Run it without arguments: with an argument it derives the keys from that text as a password.
+- Buoy: plug in the adapter, then `./push.sh --provision --wfb drifter3` (about 12 minutes on a Pi 3B+). push.sh copies `drone.key` to `/etc/drifter-wfb/` and, on units with the radio installed, enables `wfb-tx.service` and `stream.service`, so the buoy transmits from boot.
+- Laptop: `sudo src/install-wfb.sh --boat` (also puts the adapter into monitor mode whenever it is plugged in, and lets `wfb_rx` run without root). Then `src/wfb-rx.sh` (radio ports 1-4) and, in another terminal, `cd python && uv run tdoa-stream-rx`.
+- Bench test, 2026-11-04, drifter3 to the laptop across a room at power index 20: 0% loss after FEC (about 1% of radio frames lost and recovered), RSSI -33 dBm, SNR 29 dB.

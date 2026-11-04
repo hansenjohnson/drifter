@@ -5,30 +5,36 @@
 #   ./push.sh drifter1 drifter2 drifter3
 #   ./push.sh --no-restart drifter2     # copy files but leave a running recording alone
 #   ./push.sh --provision drifter3      # first set up drivers, packages, gpsd and chrony
+#   ./push.sh --provision --wfb drifter3   # ... and the wfb-ng radio link
 #
 # For each Pi it copies deploy.sh, recorder.py, provision.sh and the services to /home/admin/drifter/
 # (and the live-streaming code, python/src/tdoa/stream, to /home/admin/drifter/py/), installs and
 # enables deploy.service, installs stream.service without enabling it, and writes a VERSION file
 # (the git commit of this repo, recorded in every .log). It then restarts recording and shows the
 # start of its log; the new run starts a new dep_NN folder. With --provision it runs provision.sh
-# first and reboots the Pi if needed.
+# first and reboots the Pi if needed. On units with the wfb-ng radio installed it also copies
+# the buoy key (~/.config/drifter/wfb/drone.key) and enables wfb-tx and stream.
 
 set -euo pipefail
 
 REMOTE_USER="admin"
 REMOTE_DIR="/home/admin/drifter"    # must match deploy.service and SCRIPT_DIR in deploy.sh
 REPO="$(cd "$(dirname "$0")" && pwd)"
-FILES=(deploy.sh recorder.py provision.sh deploy.service stream.service)
+FILES=(deploy.sh recorder.py provision.sh deploy.service stream.service
+       install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-tx.service)
+WFB_KEY="$HOME/.config/drifter/wfb/drone.key"   # buoy key for the wfb-ng link (wfb_keygen)
 
-usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 RESTART=1
 PROVISION=0
+WFB=0
 HOSTS=()
 for arg in "$@"; do
     case "$arg" in
         --no-restart) RESTART=0 ;;
         --provision) PROVISION=1 ;;
+        --wfb) WFB=1 ;;
         -h|--help) usage ;;
         -*) echo "Unknown option: $arg" >&2; usage 1 ;;
         *) HOSTS+=("$arg") ;;
@@ -88,7 +94,7 @@ push_one() {
     if [ "$PROVISION" -eq 1 ]; then
         echo "Provisioning (drivers, packages, gpsd, chrony)..."
         set +e
-        ssh "${SSH_OPTS[@]}" "$dest" "sudo -n bash $REMOTE_DIR/provision.sh"
+        ssh "${SSH_OPTS[@]}" "$dest" "sudo -n bash $REMOTE_DIR/provision.sh $([ "$WFB" -eq 1 ] && echo --wfb)"
         rc=$?
         set -e
         case $rc in
@@ -98,18 +104,28 @@ push_one() {
         esac
     fi
 
+    if [ -f "$WFB_KEY" ]; then
+        ssh "${SSH_OPTS[@]}" "$dest" 'if [ -x /usr/local/bin/wfb_tx ]; then sudo install -D -m 600 /dev/stdin /etc/drifter-wfb/drone.key; else cat > /dev/null; fi' < "$WFB_KEY"
+    fi
+
     ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF
 set -e
 sudo -n true 2>/dev/null || { echo "sudo on \$(hostname) needs a password; push.sh expects passwordless sudo for $user" >&2; exit 1; }
 cd $REMOTE_DIR
-chmod +x deploy.sh recorder.py provision.sh
+chmod +x deploy.sh recorder.py provision.sh install-wfb.sh wfb-setup.sh wfb-tx.sh
 echo '$VERSION_LINE' > VERSION
 sudo install -m 644 deploy.service /etc/systemd/system/deploy.service
 # streaming is started by hand for now (sudo systemctl start stream); its destination is in stream.env
 sudo install -m 644 stream.service /etc/systemd/system/stream.service
 [ -f stream.env ] || echo "STREAM_DEST=127.0.0.1:5600" > stream.env
+sudo install -m 644 wfb-tx.service /etc/systemd/system/wfb-tx.service
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet deploy.service
+# units with the radio stream from boot: wfb_tx, and stream_tx feeding it
+if [ -x /usr/local/bin/wfb_tx ] && sudo test -f /etc/drifter-wfb/drone.key; then
+    sudo systemctl enable --quiet wfb-tx.service stream.service
+    echo "wfb-ng radio installed: wfb-tx and stream enabled"
+fi
 # flush to the SD card now: a power cut soon after a push otherwise leaves empty files,
 # and an empty deploy.service counts as masked, so recording would not start on boot
 sync
@@ -129,8 +145,15 @@ EOF
         echo "Restarting deploy.service (waiting a few seconds for the startup log)..."
         ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF
 sudo systemctl restart deploy.service
+# restart the radio link and streaming too where they are enabled, so they run the new code
+for s in wfb-tx stream; do
+    if systemctl is-enabled --quiet \$s 2>/dev/null; then sudo systemctl restart \$s; fi
+done
 sleep 8
 systemctl --no-pager --lines=0 status deploy.service || true
+for s in wfb-tx stream; do
+    if systemctl is-enabled --quiet \$s 2>/dev/null; then echo "\$s: \$(systemctl is-active \$s)"; fi
+done
 echo
 # the startup log moves into the data folder once recording starts
 LOG=$REMOTE_DIR/log.txt

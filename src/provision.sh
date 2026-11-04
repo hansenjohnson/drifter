@@ -4,6 +4,7 @@
 #
 #   sudo ./provision.sh                 # on the Pi
 #   ./push.sh --provision drifter2      # or from the laptop, together with the software push
+#   ./push.sh --provision --wfb drifter3   # also the wfb-ng radio link (install-wfb.sh)
 #
 # Safe to run again: only settings that differ are changed, and each config file it
 # replaces is first backed up once as <file>.orig.
@@ -11,6 +12,8 @@
 
 set -euo pipefail
 [ "$(id -u)" -eq 0 ] || { echo "Run as root: sudo $0" >&2; exit 1; }
+WFB=0
+[ "${1:-}" = "--wfb" ] && WFB=1
 
 DRIFTER_USER="admin"
 CONFIG=/boot/firmware/config.txt
@@ -178,6 +181,10 @@ systemctl enable --quiet chrony.service
 
 if [ "$REBOOT" -eq 0 ] && [ "$GPSD_CHANGED" -eq 1 ]; then systemctl restart gpsd.socket gpsd.service; fi
 if [ "$REBOOT" -eq 0 ] && [ "$CHRONY_CHANGED" -eq 1 ]; then systemctl restart chrony.service; fi
+
+if [ "$WFB" -eq 1 ]; then
+    bash "$(dirname "$0")/install-wfb.sh"
+fi
 
 echo "== Folders and groups"
 install -d -o "$DRIFTER_USER" -g "$DRIFTER_USER" "/home/$DRIFTER_USER/drifter"

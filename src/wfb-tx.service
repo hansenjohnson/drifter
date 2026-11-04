@@ -1,0 +1,13 @@
+[Unit]
+Description=Drifter wfb-ng radio transmitter (wfb_tx)
+After=network.target
+
+[Service]
+ExecStart=/home/admin/drifter/wfb-tx.sh
+# also brings the link back if the adapter is unplugged and replugged
+Restart=always
+RestartSec=5
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
