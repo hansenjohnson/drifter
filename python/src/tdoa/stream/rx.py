@@ -50,6 +50,7 @@ class Block:
     file_number: int = 0
     frame_in_file: int = 0
     arrival: float = 0.0   # laptop time the packet arrived (gaps: when the gap was declared)
+    test: bool = False     # a synthetic test call is mixed in (protocol.FLAG_TEST)
 
 
 @dataclass
@@ -60,6 +61,7 @@ class UnitStats:
     duplicate: int = 0
     gap_samples: int = 0
     sessions: int = 0
+    test: int = 0          # packets carrying a test call
     bytes: int = 0
     latency: list[float] = field(default_factory=list)  # arrival - GPS time of the last sample, recent packets
 
@@ -112,6 +114,8 @@ class UnitStream:
             self.max_seq = p.seq
         else:
             st.lost -= 1  # counted lost when a later packet overtook it; it arrived after all
+        if p.flags & P.FLAG_TEST:
+            st.test += 1
         if p.timing != P.TIMING_NONE:
             st.latency.append(now - (p.t_first + p.n / p.fs))
             del st.latency[:-200]
@@ -150,7 +154,7 @@ class UnitStream:
         self.last = p
         self.next_index = p.sample_index + x.size
         return Block(self.unit, p.session, p.sample_index, p.t_first, p.fs, x, True, p.timing,
-                     p.file_number, p.frame_in_file, arrival)
+                     p.file_number, p.frame_in_file, arrival, bool(p.flags & P.FLAG_TEST))
 
     def _gap(self, upto: int, now: float) -> list[Block]:
         n = upto - self.next_index
@@ -274,11 +278,11 @@ class UnitRecorder:
             self.timing = open(stem + ".csv", "w", newline="")
             self.timing_w = csv.writer(self.timing)
             self.timing_w.writerow(["sample_index", "n", "valid", "t_first", "fs", "timing", "file_number",
-                                    "frame_in_file", "arrival"])
+                                    "frame_in_file", "arrival", "test"])
         pcm = np.clip(np.round(b.samples * 32768.0), -32768, 32767).astype("<i2").tobytes()
         self.wav.writeframesraw(pcm)
         self.timing_w.writerow([b.sample_index, b.samples.size, int(b.valid), f"{b.t_first:.6f}", f"{b.fs:.4f}",
-                                b.timing, b.file_number, b.frame_in_file, f"{b.arrival:.3f}"])
+                                b.timing, b.file_number, b.frame_in_file, f"{b.arrival:.3f}", int(b.test)])
         if b.arrival - self.last_flush > 1.0:
             self.wav.writeframes(b"")  # keep the header valid if we are killed
             self.timing.flush()
@@ -354,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
         stats_w = csv.writer(stats_f)
         if stats_f.tell() == 0:
             stats_w.writerow(["time", "unit", "received", "lost", "late", "duplicate", "gap_samples", "sessions",
-                              "kbps", "latency_ms_median", "latency_ms_max"])
+                              "kbps", "latency_ms_median", "latency_ms_max", "test"])
     prev: dict[str, UnitStats] = {}
     t_start = last = time.time()
     tty = sys.stdout.isatty()
@@ -389,16 +393,18 @@ def main(argv: list[str] | None = None) -> int:
                 med = 1e3 * lat[len(lat) // 2] if lat else float("nan")
                 kbps = 8 * (s.bytes - p.bytes) / dt / 1e3
                 st, at = rx.status.get(u, (None, None))
+                ntest = s.test - p.test
                 rows.append([u, f"{rec / dt:.0f}", f"{100 * lost / max(1, rec + lost):.1f}%", str(s.late - p.late),
-                             f"{kbps:.0f}", f"{med:.0f}ms" if lat else "-",
+                             f"{kbps:.0f}", f"{med:.0f}ms" if lat else "-", f"{ntest / dt:.0f}/s" if ntest else "-",
                              *_fmt_status(st, now - at if at else None)])
                 if stats_w:
                     stats_w.writerow([f"{now:.3f}", u, rec, lost, s.late - p.late, s.duplicate - p.duplicate,
                                       s.gap_samples - p.gap_samples, s.sessions, f"{kbps:.1f}",
-                                      f"{med:.1f}" if lat else "", f"{1e3 * lat[-1]:.1f}" if lat else ""])
+                                      f"{med:.1f}" if lat else "", f"{1e3 * lat[-1]:.1f}" if lat else "",
+                                      s.test - p.test])
             prev = stats
-            head = ["unit", "pkt/s", "loss", "late", "kbps", "latency", "gps", "sync", "power", "temp", "disk",
-                    "recorder", "status"]
+            head = ["unit", "pkt/s", "loss", "late", "kbps", "latency", "test", "gps", "sync", "power", "temp",
+                    "disk", "recorder", "status"]
             lines = [head, *rows]
             widths = [max(len(r[i]) for r in lines) for i in range(len(head))]
             text = "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)) for r in lines)

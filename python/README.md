@@ -53,6 +53,13 @@ recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  wfb_tx  ~radio~  wfb_r
 - On the laptop, with the radio: `src/wfb-rx.sh` (one wfb_rx per buoy, radio ports 1-4) forwards to port 5600.
 - On the laptop: `uv run tdoa-stream-rx` shows a live table of all units; `--out DIR` saves each unit's audio (wav + per-packet timing CSV), `stats.csv` and `status.jsonl`; `--play UNIT` listens through `aplay`.
 - `tdoa-stream-tx --source test --unit 9 --dest 127.0.0.1:5600` sends a synthetic signal from any machine, for testing without a recorder.
+- **Test calls**: `tdoa-testcall` schedules synthetic calls that stream_tx mixes into the outgoing audio only (never the recordings), at exact GPS times, so every buoy plays them at the same instant. Packets carrying one are flagged, and `tdoa-stream-rx` shows them in its `test` column. Kinds (rough stand-ins in the right bands): `upcall` (right whale, 100->200 Hz, 1 s), `gunshot` (right whale, ~20 ms broadband), `fin` (23->17 Hz, 1 s), `humpback` (~350 Hz harmonic tone with vibrato, 1.5 s), `tone`, `chirp`; `--duration`, `--freq`/`--f0`/`--f1`, `--level` (peak dBFS, default -20), `--at`, `--every`, `--count` change them. `--source LAT,LON` adds each buoy's travel time (distance / 1500 m/s) from a pretend source, for testing TDOA. The schedule is a file on each buoy (`/home/admin/drifter/testcall.json`), so it keeps running after a reboot and out of ssh range; `--hosts` sets it on several buoys from the laptop with one shared start time:
+  ```
+  uv run tdoa-testcall tone --freq 600 --duration 0.3 --every 1 --hosts drifter3   # a beep a second: hear dropouts
+  uv run tdoa-testcall upcall --every 60 --level -50 --hosts drifter2,drifter3       # a faint upcall a minute
+  uv run tdoa-testcall --clear --hosts drifter2,drifter3
+  ```
+  Checked over the radio on drifter3: received calls match the scheduled waveform at the packets' GPS times (correlation 1.000, offset 0 µs).
 - For the future GUI, `tdoa.stream.rx.Receiver` hands out contiguous `Block`s (samples, GPS time of the first sample, rate, a valid flag for zero-filled gaps) per unit, plus the latest status, from a background thread.
 
 Measured on drifter2 and drifter3, 2026-11-03, over the house Wi-Fi: 0% packet loss, ~30 ms from capture to the laptop, streamed samples identical to the recording (filtered the same way), and real-time timestamps within -6 to +14 µs of the offline `pps-audio` clock. On the Pi 3B+ the sender uses ~9% of one core, and the recorder 2% (1.3% without the tap).
@@ -66,7 +73,7 @@ The `tdoa.stream` package only uses the standard library and numpy, because `pus
   - `detect_transients`: band energy above a rolling noise floor, with hysteresis.
   - Both refine an `onset` at the full sample rate with a causal filter (synthetic knocks: ~0.1 ms error). Onsets of tonal calls are fuzzy (tens of ms) because calls fade in, so call TDOAs should come from cross-correlating the calls, not from differencing onsets.
 - `timing.py`: maps sample index to GPS time per file (see Timing below); `ppsdetect.py` finds PPS edges recorded on channel 2.
-- `stream/`: live streaming: `protocol.py` (wire formats), `dsp.py` (streaming decimator), `clock.py` (real-time capture clock), `status.py`, `tx.py`, `rx.py`.
+- `stream/`: live streaming: `protocol.py` (wire formats), `dsp.py` (streaming decimator), `clock.py` (real-time capture clock), `status.py`, `tx.py`, `rx.py`, `testcalls.py` (synthetic test calls and `tdoa-testcall`).
 - `cache.py`: on-disk cache for slow per-file results (PPS clocks), keyed by path, size and mtime.
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
 

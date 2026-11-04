@@ -21,7 +21,7 @@ REMOTE_USER="admin"
 REMOTE_DIR="/home/admin/drifter"    # must match deploy.service and SCRIPT_DIR in deploy.sh
 REPO="$(cd "$(dirname "$0")" && pwd)"
 FILES=(deploy.sh recorder.py provision.sh deploy.service stream.service
-       install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-tx.service)
+       install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-tx.service wfb-power.sh)
 WFB_KEY="$HOME/.config/drifter/wfb/drone.key"   # buoy key for the wfb-ng link (wfb_keygen)
 
 usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
@@ -112,7 +112,7 @@ push_one() {
 set -e
 sudo -n true 2>/dev/null || { echo "sudo on \$(hostname) needs a password; push.sh expects passwordless sudo for $user" >&2; exit 1; }
 cd $REMOTE_DIR
-chmod +x deploy.sh recorder.py provision.sh install-wfb.sh wfb-setup.sh wfb-tx.sh
+chmod +x deploy.sh recorder.py provision.sh install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-power.sh
 echo '$VERSION_LINE' > VERSION
 sudo install -m 644 deploy.service /etc/systemd/system/deploy.service
 # streaming is started by hand for now (sudo systemctl start stream); its destination is in stream.env

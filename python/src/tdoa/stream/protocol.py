@@ -28,13 +28,16 @@ TIMING_GPS = 2      # kernel capture timestamps with chrony locked to PPS (~10-2
 
 CODEC_S16 = 0       # 16-bit little-endian PCM, mono
 
+# Audio packet flags
+FLAG_TEST = 1       # a synthetic test call (tdoa.stream.testcalls) is mixed into these samples
+
 TAP_MAGIC, AUDIO_MAGIC, STATUS_MAGIC = b"DRTP", b"DRFA", b"DRFS"
 
 # magic, version, channels, unit, rate, frames_per_file, file_number, frame_in_file, stream_frame,
 # ts_frame, ts_sec, ts_nsec, avail, xruns, tap_drops. src/recorder.py packs the same layout
 # (it has no access to this package on the Pi); tests/test_recorder_tap.py checks they match.
 TAP_HEADER = struct.Struct("<4sBB8sIIIIQQqIiII")
-# magic, version, timing, codec, reserved, unit, seq, session, sample_index, t_first, fs, n,
+# magic, version, timing, codec, flags, unit, seq, session, sample_index, t_first, fs, n,
 # file_number, frame_in_file
 AUDIO_HEADER = struct.Struct("<4sBBBB8sIIQddHII")
 # magic, version, unit, seq
@@ -104,6 +107,7 @@ class AudioPacket:
     frame_in_file: int    # its 44.1 kHz frame index within that file
     payload: bytes        # samples, encoded per codec
     codec: int = CODEC_S16
+    flags: int = 0        # FLAG_* bits
 
     @property
     def n(self) -> int:
@@ -118,7 +122,7 @@ class StatusPacket:
 
 
 def pack_audio(p: AudioPacket) -> bytes:
-    d = AUDIO_HEADER.pack(AUDIO_MAGIC, VERSION, p.timing, p.codec, 0, _unit_bytes(p.unit), p.seq, p.session,
+    d = AUDIO_HEADER.pack(AUDIO_MAGIC, VERSION, p.timing, p.codec, p.flags, _unit_bytes(p.unit), p.seq, p.session,
                           p.sample_index, p.t_first, p.fs, p.n, p.file_number, p.frame_in_file) + p.payload
     if len(d) > MAX_DATAGRAM:
         raise ValueError(f"audio packet of {len(d)} bytes exceeds {MAX_DATAGRAM}")
@@ -136,11 +140,11 @@ def pack_status(unit: str, seq: int, status: dict) -> bytes:
 def parse(d: bytes) -> AudioPacket | StatusPacket | None:
     """Decode an on-air datagram; None for anything unrecognised or from another protocol version."""
     if d[:4] == AUDIO_MAGIC and len(d) >= AUDIO_HEADER.size:
-        (_, ver, timing, codec, _, unit, seq, session, idx, t_first, fs, n, fn, fif) = AUDIO_HEADER.unpack_from(d)
+        (_, ver, timing, codec, flags, unit, seq, session, idx, t_first, fs, n, fn, fif) = AUDIO_HEADER.unpack_from(d)
         payload = d[AUDIO_HEADER.size:]
         if ver != VERSION or (codec == CODEC_S16 and len(payload) != 2 * n):
             return None
-        return AudioPacket(_unit_str(unit), seq, session, idx, t_first, fs, timing, fn, fif, payload, codec)
+        return AudioPacket(_unit_str(unit), seq, session, idx, t_first, fs, timing, fn, fif, payload, codec, flags)
     if d[:4] == STATUS_MAGIC and len(d) >= STATUS_HEADER.size:
         _, ver, unit, seq = STATUS_HEADER.unpack_from(d)
         if ver != VERSION:

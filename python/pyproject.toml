@@ -19,6 +19,7 @@ tdoa-detect = "tdoa.cli:main"
 tdoa-gui = "tdoa.gui.app:main"
 tdoa-stream-rx = "tdoa.stream.rx:main"
 tdoa-stream-tx = "tdoa.stream.tx:main"
+tdoa-testcall = "tdoa.stream.testcalls:main"
 
 [project.optional-dependencies]
 gui = [

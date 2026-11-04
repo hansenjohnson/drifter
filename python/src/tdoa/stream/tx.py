@@ -3,6 +3,9 @@
     PYTHONPATH=/home/admin/drifter/py python3 -m tdoa.stream.tx --dest 192.168.1.121:5600
     python3 -m tdoa.stream.tx --source test --unit 9 --dest 127.0.0.1:5600   # synthetic, any machine
 
+Test calls (tdoa.stream.testcalls; schedule them with tdoa-testcall) are mixed into the outgoing
+audio only, at their GPS times, from the schedule in --testcall-file.
+
 Reads recorder.py's tap (--tap), low-passes and decimates channel 1 (the hydrophone) to --rate,
 and sends packets of --frame-ms with the GPS time of their first sample (see protocol.py), plus a
 status packet every --status-interval seconds. With wfb-ng the destination is wfb_tx's local input
@@ -12,6 +15,7 @@ status packet every --status-interval seconds. With wfb-ng the destination is wf
 from __future__ import annotations
 
 import argparse
+import os
 import socket
 import sys
 import threading
@@ -23,8 +27,10 @@ import numpy as np
 
 from . import protocol as P
 from . import status as S
+from . import testcalls
 from .clock import ALSA_TS_LATENCY_S, CaptureClock
 from .dsp import Decimator
+from .testcalls import TestSchedule
 
 
 def default_unit() -> str:
@@ -44,10 +50,16 @@ class Streamer:
 
     Audio is filtered in batches of at least `batch` capture frames (~93 ms by default), which
     keeps the per-call numpy overhead down on the Pi at the cost of that much latency.
+
+    If `testcall` (a TestSchedule) is set, its calls are added to the outgoing audio at their GPS
+    times (never to the recordings), and the packets carrying them are flagged FLAG_TEST.
+    `position` returns this buoy's (lat, lon), for schedules with a pretend source position.
     """
 
     def __init__(self, unit: str | None = None, out_rate: int = 8820, frame_ms: float = 20.0,
-                 timing: Callable[[], int] = lambda: P.TIMING_GPS, batch: int = 4096):
+                 timing: Callable[[], int] = lambda: P.TIMING_GPS, batch: int = 4096,
+                 testcall: TestSchedule | None = None,
+                 position: Callable[[], tuple[float, float] | None] = lambda: None):
         self.unit = unit
         self.out_rate = out_rate
         self.frame_ms = frame_ms
@@ -61,6 +73,9 @@ class Streamer:
         self.last_chunk_at = 0.0
         self.packets = 0
         self.sessions = 0
+        self.testcall = testcall
+        self.position = position
+        self.test_packets = 0
 
     def _new_session(self, c: P.TapChunk) -> None:
         if c.rate % self.out_rate:
@@ -77,7 +92,7 @@ class Streamer:
         self.start_frame = c.stream_frame   # capture frame of session input sample 0
         self._in: list[np.ndarray] = []     # channel-1 samples waiting to be filtered
         self._in_n = 0
-        self.pending = np.zeros(0, dtype="<i2")  # filtered samples not yet in a packet
+        self.pending = np.zeros(0)          # filtered samples not yet in a packet
         self.next_index = 0                 # stream sample index of pending[0]
         self.files: deque[P.TapChunk] = deque(maxlen=128)  # recent chunk -> file mapping (no audio kept)
         self._key = (c.rate, c.channels, c.xruns)
@@ -119,7 +134,7 @@ class Streamer:
             return []
         x = np.concatenate(self._in) / 32768.0
         self._in, self._in_n = [], 0
-        y = np.clip(np.round(self.dec.push(x) * 32768.0), -32768, 32767).astype("<i2")
+        y = self.dec.push(x)
         buf = np.concatenate([self.pending, y]) if self.pending.size else y
         n = buf.size // self.frame_n
         out = [self._packet(buf[k * self.frame_n:(k + 1) * self.frame_n]) for k in range(n)]
@@ -134,7 +149,15 @@ class Streamer:
         else:
             t_first, fs, timing = 0.0, float(self.out_rate), P.TIMING_NONE
         fn, fif = self._file_of(frame)
-        p = P.AudioPacket(self.unit, self.seq, self.session, j, t_first, fs, timing, fn, fif, block.tobytes())
+        flags = 0
+        if self.testcall is not None and timing != P.TIMING_NONE:
+            inj = self.testcall.render(t_first + np.arange(block.size) / fs, self.position())
+            if inj.any():
+                block = block + inj
+                flags |= P.FLAG_TEST
+                self.test_packets += 1
+        pcm = np.clip(np.round(block * 32768.0), -32768, 32767).astype("<i2").tobytes()
+        p = P.AudioPacket(self.unit, self.seq, self.session, j, t_first, fs, timing, fn, fif, pcm, flags=flags)
         self.seq = (self.seq + 1) & 0xFFFFFFFF
         self.next_index += block.size
         self.packets += 1
@@ -206,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--data-dir", default="/external/drifter", help="for the free-space figure")
     ap.add_argument("--version-file", default="/home/admin/drifter/VERSION")
     ap.add_argument("--no-gpsd", action="store_true")
+    ap.add_argument("--testcall-file", default=testcalls.DEFAULT_FILE,
+                    help="test-call schedule to mix into the stream (written by tdoa-testcall)")
     a = ap.parse_args(argv)
     dests = [P.parse_addr(d) for d in (a.dest or ["127.0.0.1:5600"])]
     unit = a.unit or (default_unit() if a.source == "test" else None)
@@ -227,8 +252,34 @@ def main(argv: list[str] | None = None) -> int:
     if gpsd:
         gpsd.start()
     chrony_state = {"locked": False}
+
+    def position() -> tuple[float, float] | None:
+        """This buoy's latest fix, if recent (for test calls from a pretend source position)."""
+        t = gpsd.tpv if gpsd else None
+        if t and t.get("mode", 0) >= 2 and "lat" in t and time.time() - gpsd.tpv_at < 10:
+            return t["lat"], t["lon"]
+        return None
+
     streamer = Streamer(unit, a.rate, a.frame_ms,
-                        timing=lambda: P.TIMING_GPS if chrony_state["locked"] else P.TIMING_SYSTEM)
+                        timing=lambda: P.TIMING_GPS if chrony_state["locked"] else P.TIMING_SYSTEM,
+                        position=position)
+    test_mtime = [None]
+
+    def check_testcall() -> None:
+        """Pick up a new, changed or removed test-call schedule."""
+        try:
+            m = os.stat(a.testcall_file).st_mtime_ns
+        except OSError:
+            m = None
+        if m == test_mtime[0]:
+            return
+        test_mtime[0] = m
+        try:
+            streamer.testcall = testcalls.load_schedule(a.testcall_file)
+        except (OSError, ValueError, TypeError) as e:
+            print(f"stream_tx: ignoring test-call schedule {a.testcall_file}: {e}", flush=True)
+            streamer.testcall = None
+        print(f"stream_tx: test calls {streamer.testcall.describe() if streamer.testcall else 'off'}", flush=True)
 
     def status_loop() -> None:
         seq = 0
@@ -243,6 +294,12 @@ def main(argv: list[str] | None = None) -> int:
                     st["rec"]["rate"] = round(streamer.clock.rate, 4)
             st["tx"] = {"pkts": streamer.packets, "errs": errors[0], "session": streamer.session,
                         "rate": a.rate, "src": a.source}
+            tc = streamer.testcall
+            if tc is not None:
+                nxt = testcalls.next_start(tc, time.time())
+                d = tc.delay(position())
+                st["test"] = {"call": tc.describe(), "next": nxt and round(nxt, 3),
+                              "delay_ms": None if d is None else round(d * 1e3, 3), "pkts": streamer.test_packets}
             u = streamer.unit or unit or default_unit()
             try:
                 send(P.pack_status(u, seq, st))
@@ -257,12 +314,16 @@ def main(argv: list[str] | None = None) -> int:
               else synthetic_source(unit, stop))
     print(f"stream_tx: {a.source} -> {', '.join(f'{h}:{p}' for h, p in dests)} at {a.rate} Hz, "
           f"{a.frame_ms:g} ms packets", flush=True)
-    last_log = time.time()
+    last_log = last_check = time.time()
+    check_testcall()
     try:
         for c in source:
             if c is not None:
                 for p in streamer.push(c):
                     send(P.pack_audio(p))
+            if time.time() - last_check >= 1:
+                last_check = time.time()
+                check_testcall()
             if time.time() - last_log >= 60:
                 last_log = time.time()
                 print(f"stream_tx: {streamer.packets} packets, {errors[0]} send errors, session {streamer.session}",
