@@ -1,0 +1,640 @@
+"""Field test of the buoy -> boat radio link: live spectrogram, link diagnostics and buoy health.
+
+    uv run --extra gui tdoa-fieldtest                 # drifter3 on radio port 3
+    uv run --extra gui tdoa-fieldtest --host drifter2 --port 2
+
+Starts wfb_rx itself (src/install-wfb.sh --boat must have been run) and receives the stream with
+tdoa.stream.rx. Shows signal strength, SNR, on-air and residual packet loss, error correction,
+latency, the buoy's core voltage / throttling / temperature, GPS and PPS lock, and its radio
+settings, each second; Record saves a per-second CSV of all of it plus the audio and status.
+
+Test calls and link settings are changed over ssh (tdoa-testcall, src/wfb-radio.sh), which needs
+an IP connection to the buoy: shore Wi-Fi or a hotspot both join. The radio link is one-way.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import queue
+import subprocess
+import sys
+import threading
+import time
+from collections import deque
+from datetime import datetime, timezone
+from pathlib import Path
+
+import numpy as np
+import pyqtgraph as pg
+from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton,
+                               QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget)
+
+from ..stream import testcalls
+from ..stream.rx import Player, Receiver, UnitRecorder
+from ..stream.status import GpsdWatcher
+from ..stream.testcalls import distance_m
+from ..stream.wfbstats import WfbReceiver, find_adapter
+
+REPO = Path(__file__).resolve().parents[4]
+THROTTLE_BITS = {0: "UNDER-VOLTAGE now", 1: "frequency capped now", 2: "THROTTLED now", 3: "soft temp limit now",
+                 16: "under-voltage since boot", 17: "freq capped since boot", 18: "throttled since boot",
+                 19: "soft temp limit since boot"}
+COLORS = {"ok": "#2e7d32", "warn": "#ef6c00", "bad": "#c62828", "dim": "#757575"}
+
+
+def rx_block_timeout_ms(path: str = "/etc/default/drifter-wfb") -> int:
+    """WFB_RX_BLOCK_TIMEOUT_MS from the radio settings (install-wfb.sh), default 6000."""
+    try:
+        for line in open(path):
+            if line.startswith("WFB_RX_BLOCK_TIMEOUT_MS="):
+                return int(line.split("=", 1)[1].split("#")[0])
+    except (OSError, ValueError):
+        pass
+    return 6000
+
+
+def radio_text(r: dict) -> str:
+    """One line for the buoy's reported radio settings."""
+    out = f"channel {r.get('ch', '?')}, power {r.get('power', '?')}"
+    if "fec" in r:
+        k, n = r["fec"]
+        out += (f"; FEC {k}/{n}, MCS {r.get('mcs', '?')}, STBC {'on' if r.get('stbc') else 'off'}, "
+                f"LDPC {'on' if r.get('ldpc') else 'off'}" + ("" if r.get("live", True) else " (from settings)"))
+    return out
+
+
+def throttle_text(flags: str | None) -> tuple[str, str]:
+    """(description, colour key) of vcgencmd get_throttled flags such as '0x50000'."""
+    if not flags:
+        return "-", "dim"
+    v = int(flags, 16)
+    if v == 0:
+        return "ok (0x0)", "ok"
+    names = [n for b, n in THROTTLE_BITS.items() if v & (1 << b)]
+    return f"{flags}: " + ", ".join(names), "bad" if v & 0xF else "warn"
+
+
+class Waterfall:
+    """Rolling spectrogram of the last `span` seconds; columns of dropped audio stay black."""
+
+    def __init__(self, span: float = 30.0, nfft: int = 1024, hop: int = 256):
+        self.span, self.nfft, self.hop = span, nfft, hop
+        self.win = np.hanning(nfft)
+        self.fs = None
+        self.buf = np.zeros(0)
+        self.valid = np.zeros(0, bool)
+        self.cols: np.ndarray | None = None  # (n_cols, n_bins) dB, NaN = dropout
+
+    def push(self, x: np.ndarray, valid: bool, fs: float) -> None:
+        if self.fs is None or abs(fs - self.fs) > 1:
+            self.fs = fs
+            n_cols = int(self.span * fs / self.hop)
+            self.cols = np.full((n_cols, self.nfft // 2 + 1), np.nan)
+        self.buf = np.concatenate([self.buf, x])
+        self.valid = np.concatenate([self.valid, np.full(x.size, valid)])
+        new = []
+        while self.buf.size >= self.nfft:
+            frame, ok = self.buf[:self.nfft], self.valid[:self.nfft].mean() > 0.5
+            spec = 20 * np.log10(np.abs(np.fft.rfft(frame * self.win)) + 1e-9) if ok else np.full(self.nfft // 2 + 1, np.nan)
+            new.append(spec)
+            self.buf, self.valid = self.buf[self.hop:], self.valid[self.hop:]
+        if new:
+            k = min(len(new), self.cols.shape[0])
+            self.cols = np.concatenate([self.cols[k:], np.array(new[-k:])])
+
+    def image(self, fmax: float, contrast: float) -> tuple[np.ndarray, float] | None:
+        """(freq x time image in 0..contrast dB above the median level, top frequency).
+
+        One overall median, not one per frequency, so steady tones stay visible."""
+        if self.cols is None:
+            return None
+        n = int(fmax / (self.fs / self.nfft)) + 1
+        s = self.cols[:, :n]
+        if np.all(np.isnan(s)):
+            return np.zeros((n, s.shape[0])), n * self.fs / self.nfft
+        img = np.nan_to_num(s - np.nanmedian(s), nan=-1e3).T
+        return np.clip(img, 0, contrast), n * self.fs / self.nfft
+
+
+class Runner(QObject):
+    """Runs a command in a thread and reports its output."""
+    done = Signal(str, str)  # tag, text
+
+    def run(self, tag: str, argv: list[str]) -> None:
+        def go():
+            try:
+                r = subprocess.run(argv, capture_output=True, text=True, timeout=60)
+                out = (r.stdout + r.stderr).strip() or ("ok" if r.returncode == 0 else f"failed ({r.returncode})")
+            except (OSError, subprocess.SubprocessError) as e:
+                out = f"failed: {e}"
+            self.done.emit(tag, out)
+        threading.Thread(target=go, daemon=True).start()
+
+
+def series_plot(title: str, units: str) -> pg.PlotWidget:
+    w = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem(utcOffset=0)})
+    w.setTitle(title, size="9pt")
+    w.setLabel("left", units)
+    w.showGrid(x=True, y=True, alpha=0.25)
+    w.addLegend(offset=(5, 5), labelTextSize="8pt")
+    w.setMouseEnabled(x=False, y=True)
+    return w
+
+
+class FieldTest(QMainWindow):
+    def __init__(self, host: str, radio_port: int, unit: str, udp_port: int, key: str):
+        super().__init__()
+        self.setWindowTitle(f"Drifter field test: {host} (radio port {radio_port})")
+        self.host, self.radio_port, self.unit, self.key = host, radio_port, unit, key
+        # wait up to 6 s for a missing packet (wfb-ng repairs ~4 s FEC blocks); in-order packets pass at once
+        self.rx = Receiver(udp_port, "127.0.0.1", latency_s=6.0)
+        self.rx.start()
+        self.wfb = WfbReceiver(key, radio_port, dest_port=udp_port, block_timeout_ms=rx_block_timeout_ms())
+        self.laptop_gps = GpsdWatcher()  # only if the laptop runs gpsd with a GPS
+        self.laptop_gps.start()
+        self.waterfall = Waterfall()
+        self.player: Player | None = None
+        self.recorder: UnitRecorder | None = None
+        self.metrics_f = self.metrics_w = self.status_f = None
+        self.rows: deque[dict] = deque(maxlen=3600)
+        self.prev_stats = None
+        self.last_tick = time.time()
+        self.link_error = ""
+        self.runner = Runner()
+        self.runner.done.connect(self._command_done)
+
+        # --- top bar
+        self.link_b = QPushButton("Start link")
+        self.link_b.clicked.connect(self.toggle_link)
+        self.link_state = QLabel()
+        self.record = QCheckBox("Record")
+        self.record.setToolTip("Save per-second metrics (CSV), the received audio and the status packets")
+        self.record.toggled.connect(self.toggle_record)
+        self.out_dir = QLineEdit(str(Path.home() / "Documents" / f"{datetime.now():%Y-%m-%d}-fieldtest"))
+        browse = QPushButton("…")
+        browse.clicked.connect(lambda: self.out_dir.setText(QFileDialog.getExistingDirectory(self, "Save to") or self.out_dir.text()))
+        self.listen = QCheckBox("Listen")
+        self.listen.toggled.connect(self.toggle_listen)
+        self.window_s = QComboBox()
+        for label, s in (("2 min", 120), ("5 min", 300), ("15 min", 900), ("60 min", 3600)):
+            self.window_s.addItem(label, s)
+        self.window_s.setCurrentIndex(1)
+        top = QHBoxLayout()
+        for w in (self.link_b, self.link_state, QLabel("   "), self.record, self.out_dir, browse, self.listen,
+                  QLabel("Plots:"), self.window_s):
+            top.addWidget(w)
+        top.setStretch(4, 1)  # the save folder takes the spare width
+
+        # --- left: readouts and controls
+        self.labels: dict[str, QLabel] = {}
+
+        def box(title: str, keys: list[tuple[str, str]]) -> QGroupBox:
+            g = QGroupBox(title)
+            f = QFormLayout(g)
+            f.setVerticalSpacing(1)
+            f.setContentsMargins(6, 4, 6, 4)
+            for k, label in keys:
+                lab = QLabel("-")
+                lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                lab.setWordWrap(True)
+                self.labels[k] = lab
+                f.addRow(label, lab)
+            return g
+
+        left = QVBoxLayout()
+        left.addWidget(box("Radio link (wfb_rx)", [("rssi", "Signal"), ("snr", "SNR"), ("frames", "Frames"),
+                                                   ("block", "FEC block"), ("raw", "On-air loss"),
+                                                   ("fec", "FEC recovered"), ("lostfec", "Lost after FEC")]))
+        left.addWidget(box("Audio stream", [("pkts", "Packets"), ("loss", "Loss"), ("late", "Too late"),
+                                            ("latency", "Latency"), ("test", "Test call"), ("statusage", "Last status")]))
+        left.addWidget(box("Buoy power", [("volts", "Core voltage"), ("throttled", "Power flags"),
+                                          ("temp", "Temperature"), ("load", "CPU load"), ("disk", "Disk free"),
+                                          ("rec", "Recorder")]))
+        left.addWidget(box("Buoy GPS, clock and radio", [("fix", "Fix"), ("pos", "Position"), ("dist", "Distance"),
+                                                         ("sync", "Clock"), ("radio", "Radio")]))
+
+        tc = QGroupBox("Test calls (over ssh)")
+        tg = QGridLayout(tc)
+        self.tc_kind = QComboBox()
+        self.tc_kind.addItems(testcalls.KINDS)
+        self.tc_kind.setCurrentText("tone")
+        self.tc_freq = QDoubleSpinBox(decimals=0, minimum=0, maximum=4000, value=600, suffix=" Hz")
+        self.tc_freq.setToolTip("Tone frequency or sweep start; 0 = the kind's default")
+        self.tc_dur = QDoubleSpinBox(decimals=2, minimum=0, maximum=30, value=0.3, suffix=" s")
+        self.tc_every = QDoubleSpinBox(decimals=1, minimum=0, maximum=3600, value=1, suffix=" s")
+        self.tc_every.setToolTip("Repeat period; 0 = once")
+        self.tc_level = QDoubleSpinBox(decimals=0, minimum=-90, maximum=0, value=-20, suffix=" dBFS")
+        self.tc_kind.currentTextChanged.connect(self._kind_changed)
+        start, stop = QPushButton("Start"), QPushButton("Stop")
+        start.clicked.connect(self.start_testcall)
+        stop.clicked.connect(lambda: self._testcall(["--clear"]))
+        tg.setContentsMargins(6, 4, 6, 4)
+        tg.setVerticalSpacing(3)
+        for i, (lab, w) in enumerate((("Kind", self.tc_kind), ("Freq", self.tc_freq), ("Length", self.tc_dur),
+                                      ("Every", self.tc_every), ("Level", self.tc_level))):
+            tg.addWidget(QLabel(lab), i // 2, 2 * (i % 2))
+            tg.addWidget(w, i // 2, 2 * (i % 2) + 1)
+        buttons = QHBoxLayout()
+        buttons.addWidget(start)
+        buttons.addWidget(stop)
+        tg.addLayout(buttons, 2, 2, 1, 2)
+        left.addWidget(tc)
+
+        pw = QGroupBox("Buoy link settings (over ssh)")
+        pg_ = QGridLayout(pw)
+        pg_.setContentsMargins(6, 4, 6, 4)
+        pg_.setVerticalSpacing(3)
+        self.power = QSpinBox(minimum=1, maximum=63, value=20)
+        self.power.setToolTip("Driver power index 1-63 (63 = max, ~0.5 dB/step, not calibrated in dBm). "
+                              "Stay within FCC limits in the field.")
+        self.power_default = QCheckBox("driver default")
+        apply_b = QPushButton("Set")
+        apply_b.clicked.connect(self.set_power)
+        self.profile = QComboBox()
+        for name, tip in (("robust", "FEC 100/200: rides through ~2 s dropouts; MCS 0, STBC, LDPC"),
+                          ("balanced", "FEC 50/100: ~1 s dropouts; MCS 0, STBC, LDPC"),
+                          ("fast", "FEC 8/12: ~0.1 s dropouts, least latency; MCS 1")):
+            self.profile.addItem(name)
+            self.profile.setItemData(self.profile.count() - 1, tip, Qt.ToolTipRole)
+        profile_b = QPushButton("Set")
+        profile_b.clicked.connect(self.set_profile)
+        for col, w in enumerate((QLabel("Power"), self.power, self.power_default, apply_b)):
+            pg_.addWidget(w, 0, col)
+        pg_.addWidget(QLabel("Profile"), 1, 0)
+        pg_.addWidget(self.profile, 1, 1, 1, 2)
+        pg_.addWidget(profile_b, 1, 3)
+        left.addWidget(pw)
+        self.cmd_msg = QLabel()
+        self.cmd_msg.setWordWrap(True)
+        left.addWidget(self.cmd_msg)
+        left.addStretch()
+        left.setSpacing(4)
+        left.setContentsMargins(0, 0, 4, 0)
+        inner = QWidget()
+        inner.setLayout(left)
+        left_w = QScrollArea()  # never cut off on a small screen
+        left_w.setWidget(inner)
+        left_w.setWidgetResizable(True)
+        left_w.setFrameShape(QScrollArea.NoFrame)
+        left_w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        left_w.setMinimumWidth(400)
+        left_w.setMaximumWidth(460)
+
+        # --- right: spectrogram and plots
+        self.fmax = QComboBox()
+        for f in (250, 500, 1000, 2000, 4000):
+            self.fmax.addItem(f"{f} Hz", f)
+        self.fmax.setCurrentIndex(2)
+        self.contrast = QDoubleSpinBox(decimals=0, minimum=5, maximum=60, value=30, suffix=" dB")
+        sbar = QHBoxLayout()
+        for w in (QLabel("<b>Spectrogram</b> (last 30 s; black = dropped audio)"), QLabel("Max freq"), self.fmax,
+                  QLabel("Contrast"), self.contrast):
+            sbar.addWidget(w)
+        sbar.addStretch()
+        self.spec = pg.PlotWidget()
+        self.spec.setLabel("left", "Hz")
+        self.spec.setLabel("bottom", "seconds ago")
+        self.spec.setMouseEnabled(x=False, y=False)
+        self.img = pg.ImageItem(axisOrder="row-major")
+        self.img.setColorMap(pg.colormap.get("magma"))
+        self.spec.addItem(self.img)
+
+        self.plots = {k: series_plot(t, u) for k, t, u in (
+            ("rssi", "Signal strength", "dBm"), ("snr", "SNR", "dB"), ("loss", "Packet loss", "%"),
+            ("fec", "Error correction", "packets/s"), ("pkts", "Stream", "packets/s, ms"),
+            ("power", "Buoy core voltage / temperature", "V, °C/50"))}
+        pen = lambda c, w=1.5, s=Qt.SolidLine: pg.mkPen(c, width=w, style=s)
+        self.curves = {
+            "rssi": self.plots["rssi"].plot(name="avg", pen=pen("#29b6f6")),
+            "rssi_min": self.plots["rssi"].plot(name="min", pen=pen("#29b6f6", 1, Qt.DotLine)),
+            "snr": self.plots["snr"].plot(name="avg", pen=pen("#66bb6a")),
+            "snr_min": self.plots["snr"].plot(name="min", pen=pen("#66bb6a", 1, Qt.DotLine)),
+            "raw_loss": self.plots["loss"].plot(name="on air", pen=pen("#ffa726")),
+            "stream_loss": self.plots["loss"].plot(name="after FEC", pen=pen("#ef5350", 2)),
+            "fec": self.plots["fec"].plot(name="recovered", pen=pen("#ab47bc")),
+            "lostfec": self.plots["fec"].plot(name="lost", pen=pen("#ef5350")),
+            "pps": self.plots["pkts"].plot(name="packets/s", pen=pen("#26a69a")),
+            "latency": self.plots["pkts"].plot(name="latency ms", pen=pen("#bdbdbd", 1)),
+            "volts": self.plots["power"].plot(name="core V", pen=pen("#ffee58")),
+            "temp": self.plots["power"].plot(name="temp/50", pen=pen("#ff7043", 1)),
+        }
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        for i, k in enumerate(self.plots):
+            grid.addWidget(self.plots[k], i // 3, i % 3)
+        for k in list(self.plots)[1:]:
+            self.plots[k].setXLink(self.plots["rssi"])
+        right = QVBoxLayout()
+        right.addLayout(sbar)
+        self.spec.setMinimumHeight(220)
+        right.addWidget(self.spec, 3)
+        gw = QWidget()
+        gw.setLayout(grid)
+        right.addWidget(gw, 4)
+        right_w = QWidget()
+        right_w.setLayout(right)
+
+        split = QSplitter(Qt.Horizontal)
+        split.addWidget(left_w)
+        split.addWidget(right_w)
+        split.setSizes([400, 1400])
+        central = QWidget()
+        cl = QVBoxLayout(central)
+        cl.addLayout(top)
+        cl.addWidget(split, 1)
+        self.setCentralWidget(central)
+
+        self.fast = QTimer(self, interval=100)
+        self.fast.timeout.connect(self._drain)
+        self.fast.start()
+        self.slow = QTimer(self, interval=1000)
+        self.slow.timeout.connect(self._tick)
+        self.slow.start()
+        self.toggle_link()
+
+    # --- link, recording, listening ------------------------------------------------
+
+    def toggle_link(self) -> None:
+        if self.wfb.running:
+            self.wfb.stop()
+        else:
+            try:
+                self.wfb.start()
+                self.link_error = ""
+            except RuntimeError as e:
+                self.link_error = str(e)
+                self.statusBar().showMessage(f"Radio link not started: {e}. (Packets sent to UDP port "
+                                             f"{self.rx.port} by other means still show.)")
+        on = self.wfb.running
+        self.link_b.setText("Stop link" if on else "Start link")
+        self.link_state.setText(f"wfb_rx on {find_adapter()}, radio port {self.radio_port}" if on else "link stopped")
+
+    def toggle_record(self, on: bool) -> None:
+        if on:
+            d = Path(self.out_dir.text())
+            d.mkdir(parents=True, exist_ok=True)
+            self.recorder = UnitRecorder(str(d), self.unit)
+            new = not (d / "metrics.csv").exists()
+            self.metrics_f = open(d / "metrics.csv", "a", newline="")
+            self.metrics_w = None
+            self._metrics_new = new
+            self.status_f = open(d / "status.jsonl", "a")
+            self.statusBar().showMessage(f"Recording to {d}")
+        else:
+            for f in (self.metrics_f, self.status_f):
+                if f:
+                    f.close()
+            if self.recorder:
+                self.recorder.close()
+            self.recorder = self.metrics_f = self.metrics_w = self.status_f = None
+            self.statusBar().showMessage("Recording stopped")
+
+    def toggle_listen(self, on: bool) -> None:
+        if not on and self.player:
+            self.player.close()
+            self.player = None
+
+    # --- commands over ssh ----------------------------------------------------------
+
+    def _kind_changed(self, kind: str) -> None:
+        d, f0, _ = testcalls.DEFAULTS[kind]
+        self.tc_dur.setValue(d)
+        self.tc_freq.setValue(f0 if kind in ("tone", "chirp") else 0)
+
+    def start_testcall(self) -> None:
+        args = [self.tc_kind.currentText(), "--at", "+3", "--duration", f"{self.tc_dur.value():g}",
+                "--level", f"{self.tc_level.value():g}"]
+        if self.tc_every.value():
+            args += ["--every", f"{self.tc_every.value():g}"]
+        if self.tc_freq.value():
+            args += ["--freq", f"{self.tc_freq.value():g}"]
+        self._testcall(args)
+
+    def _testcall(self, args: list[str]) -> None:
+        self.cmd_msg.setText("test call: sending…")
+        self.runner.run("test call", [sys.executable, "-m", "tdoa.stream.testcalls", *args, "--hosts", self.host])
+
+    def set_power(self) -> None:
+        value = "default" if self.power_default.isChecked() else str(self.power.value())
+        self.cmd_msg.setText("power: sending…")
+        self.runner.run("power", [str(REPO / "src" / "wfb-radio.sh"), "--power", value, "--hosts", self.host])
+
+    def set_profile(self) -> None:
+        self.cmd_msg.setText("profile: sending…")
+        self.runner.run("profile", [str(REPO / "src" / "wfb-radio.sh"), "--profile", self.profile.currentText(),
+                                    "--hosts", self.host])
+
+    def _command_done(self, tag: str, text: str) -> None:
+        self.cmd_msg.setText(f"{tag}: {text}")
+
+    # --- data ------------------------------------------------------------------------
+
+    def _drain(self) -> None:
+        n = 0
+        while n < 500:
+            try:
+                b = self.rx.blocks.get_nowait()
+            except queue.Empty:
+                break
+            n += 1
+            if b.unit != self.unit:
+                continue
+            self.waterfall.push(b.samples, b.valid, b.fs)
+            if self.recorder:
+                self.recorder.write(b)
+            if self.listen.isChecked():
+                if self.player is None:
+                    self.player = Player("aplay -q -t raw -f S16_LE -c 1 -r {rate}", int(round(b.fs)))
+                if not self.player.write(b.samples):
+                    self.listen.setChecked(False)
+        while not self.rx.statuses.empty():
+            u, st, t = self.rx.statuses.get()
+            if self.status_f and u == self.unit:
+                self.status_f.write(json.dumps({"arrival": round(t, 3), "unit": u, **st}) + "\n")
+        res = self.waterfall.image(float(self.fmax.currentData()), self.contrast.value())
+        if res is not None:
+            img, ftop = res
+            self.img.setImage(img, autoLevels=False, levels=(0, self.contrast.value()))
+            self.img.setRect(QRectF(-self.waterfall.span, 0, self.waterfall.span, ftop))
+            self.spec.setXRange(-self.waterfall.span, 0, padding=0)
+            self.spec.setYRange(0, ftop, padding=0)
+
+    def _set(self, key: str, text: str, colour: str | None = None) -> None:
+        lab = self.labels[key]
+        lab.setText(text)
+        lab.setStyleSheet(f"color: {COLORS[colour]}; font-weight: bold" if colour else "")
+
+    def _tick(self) -> None:
+        now = time.time()
+        dt, since = now - self.last_tick, self.last_tick
+        self.last_tick = now
+        row = {"time": round(now, 3)}
+
+        # radio link
+        secs = self.wfb.since(since)
+        if secs:
+            frames = sum(s.frames for s in secs)
+            frags, frags_lost = sum(s.frags for s in secs), sum(s.frags_lost for s in secs)
+            fec, lost = sum(s.fec_recovered for s in secs), sum(s.lost for s in secs)
+            last = secs[-1]
+            row.update(frames=frames, frags=frags, frags_lost=frags_lost, fec_recovered=fec, lost_after_fec=lost,
+                       dec_err=sum(s.dec_err for s in secs))
+            if last.rssi:
+                row.update(rssi_min=last.rssi[0], rssi=last.rssi[1], rssi_max=last.rssi[2],
+                           snr_min=last.snr[0], snr=last.snr[1], snr_max=last.snr[2])
+                self._set("rssi", f"{last.rssi[1]} dBm (min {last.rssi[0]}, max {last.rssi[2]})")
+                self._set("snr", f"{last.snr[1]} dB (min {last.snr[0]})", "ok" if last.snr[1] > 15 else "warn" if last.snr[1] > 8 else "bad")
+            else:
+                self._set("rssi", "no frames heard", "bad")
+                self._set("snr", "-")
+            raw = 100 * frags_lost / frags if frags else None
+            row["raw_loss_pct"] = raw
+            self._set("frames", f"{frames / dt:.0f}/s" + (f", {row['dec_err']} undecryptable (wrong key?)" if row["dec_err"] else ""))
+            self._set("raw", f"{raw:.1f}%" if raw is not None else "-", None if raw is None else "ok" if raw < 5 else "warn" if raw < 25 else "bad")
+            self._set("fec", f"{fec / dt:.1f}/s")
+            self._set("lostfec", f"{lost / dt:.1f}/s", "ok" if lost == 0 else "bad")
+            if last.fec:
+                k, n = last.fec
+                self._set("block", f"{k}/{n} (~{k / 51:.1f} s of audio)" + (f", MCS {last.mcs}" if last.mcs is not None else ""))
+                row.update(fec_k=k, fec_n=n)
+            if last.mcs is not None:
+                row["mcs"] = last.mcs
+        elif self.wfb.running:
+            self._set("rssi", "no report from wfb_rx", "warn")
+        else:
+            msg = self.wfb.lines[-1] if self.wfb.lines else (self.link_error or "link stopped")
+            self._set("rssi", msg, "bad" if self.link_error or self.wfb.lines else "dim")
+
+        # audio stream
+        stats = self.rx.stats().get(self.unit)
+        if stats is not None:
+            p = self.prev_stats
+            rec = stats.received - (p.received if p else 0)
+            lost = stats.lost - (p.lost if p else 0)
+            test = stats.test - (p.test if p else 0)
+            late = stats.late - (p.late if p else 0)
+            loss = 100 * lost / max(1, rec + lost) if (rec + lost) else None
+            lat = sorted(stats.latency[-max(1, rec):]) if stats.latency and rec else []
+            med = 1e3 * lat[len(lat) // 2] if lat else None
+            row.update(pkts=rec, lost=lost, stream_loss_pct=loss, latency_ms=med, test_pkts=test, late=late)
+            self._set("late", f"{late} (arrived after their gap was filled)" if late else "0", "warn" if late else None)
+            self._set("pkts", f"{rec / dt:.0f}/s (expect 50)", "ok" if rec / dt > 45 else "warn" if rec else "bad")
+            self._set("loss", f"{loss:.1f}%" if loss is not None else "-", None if loss is None else "ok" if loss < 1 else "warn" if loss < 10 else "bad")
+            self._set("latency", f"{med:.0f} ms (laptop clock)" if med is not None else "-")
+            self.prev_stats = stats
+
+        # status from the buoy
+        st, at = self.rx.status.get(self.unit, (None, None))
+        if st:
+            age = now - at
+            self._set("statusage", f"{age:.0f} s ago", "ok" if age < 12 else "bad")
+            pi, gps, ch, rec_ = st.get("pi") or {}, st.get("gps") or {}, st.get("chrony") or {}, st.get("rec") or {}
+            if "volts" in pi:
+                self._set("volts", f"{pi['volts']:.3f} V")
+                row["core_volts"] = pi["volts"]
+            text, col = throttle_text(pi.get("throttled"))
+            self._set("throttled", text, col)
+            row["throttled"] = pi.get("throttled")
+            if "temp" in pi:
+                self._set("temp", f"{pi['temp']:.1f} °C", "ok" if pi["temp"] < 60 else "warn" if pi["temp"] < 75 else "bad")
+                row["temp"] = pi["temp"]
+            self._set("load", f"{pi.get('load', '-')}")
+            self._set("disk", f"{st['disk_gb']:.1f} GB" if "disk_gb" in st else "-")
+            self._set("rec", f"file {rec_.get('file', '-')}, {rec_.get('xruns', 0)} overruns" if rec_ else "no audio",
+                      "ok" if rec_ and not rec_.get("xruns") else "bad")
+            mode = gps.get("mode", 0)
+            sats = gps.get("sats")
+            self._set("fix", f"{mode}D" + (f", {sats[0]} of {sats[1]} satellites" if sats else ""), "ok" if mode >= 2 else "bad")
+            if "lat" in gps:
+                self._set("pos", f"{gps['lat']:.6f}, {gps['lon']:.6f}")
+                row.update(buoy_lat=gps["lat"], buoy_lon=gps["lon"])
+                t = self.laptop_gps.tpv
+                if t and t.get("mode", 0) >= 2 and "lat" in t:
+                    d = distance_m((t["lat"], t["lon"]), (gps["lat"], gps["lon"]))
+                    self._set("dist", f"{d:.0f} m")
+                    row.update(distance_m=round(d, 1), laptop_lat=t["lat"], laptop_lon=t["lon"])
+                else:
+                    self._set("dist", "- (no GPS on the laptop: run gpsd with a USB GPS)", "dim")
+            self._set("sync", "locked to PPS" if ch.get("locked") else f"{ch.get('ref', '?')} {ch.get('leap', '')}",
+                      "ok" if ch.get("locked") else "bad")
+            radio = st.get("radio") or {}
+            if radio:
+                self._set("radio", radio_text(radio), None if radio.get("mode") == "monitor" else "bad")
+                row["tx_power"] = radio.get("power")
+            else:
+                self._set("radio", "not reported (update the buoy: ./push.sh)", "dim")
+            test_ = st.get("test")
+            self._set("test", f"{test_['call']} ({row.get('test_pkts', 0)} pkts/s)" if test_ else "off")
+        else:
+            self._set("statusage", "no status yet", "bad")
+
+        # history and plots
+        self.rows.append(row)
+        self._plot(now)
+        if self.metrics_f:
+            if self.metrics_w is None:
+                fields = ["time", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
+                          "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
+                          "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
+                          "throttled", "temp", "tx_power",
+                          "buoy_lat", "buoy_lon", "laptop_lat", "laptop_lon", "distance_m"]
+                self.metrics_w = csv.DictWriter(self.metrics_f, fieldnames=fields, extrasaction="ignore")
+                if self._metrics_new:
+                    self.metrics_w.writeheader()
+            self.metrics_w.writerow(row)
+            self.metrics_f.flush()
+
+    def _plot(self, now: float) -> None:
+        span = float(self.window_s.currentData())
+        rows = [r for r in self.rows if r["time"] > now - span]
+        t = np.array([r["time"] for r in rows])
+        col = lambda k: np.array([np.nan if r.get(k) is None else float(r[k]) for r in rows])
+        for key, field_ in (("rssi", "rssi"), ("rssi_min", "rssi_min"), ("snr", "snr"), ("snr_min", "snr_min"),
+                            ("raw_loss", "raw_loss_pct"), ("stream_loss", "stream_loss_pct"),
+                            ("fec", "fec_recovered"), ("lostfec", "lost_after_fec"), ("pps", "pkts"),
+                            ("latency", "latency_ms"), ("volts", "core_volts")):
+            self.curves[key].setData(t, col(field_), connect="finite")
+        self.curves["temp"].setData(t, col("temp") / 50, connect="finite")
+        losses = np.concatenate([col("raw_loss_pct"), col("stream_loss_pct")])
+        top = np.nanmax(losses) if np.isfinite(losses).any() else 0
+        self.plots["loss"].setYRange(0, max(5.0, 1.1 * top), padding=0)  # 0-5 % at least, never negative
+        self.plots["rssi"].setXRange(now - span, now, padding=0)
+
+    def closeEvent(self, e) -> None:
+        self.fast.stop()
+        self.slow.stop()
+        self.wfb.stop()
+        if self.record.isChecked():
+            self.toggle_record(False)
+        if self.player:
+            self.player.close()
+        self.rx.stop()
+        super().closeEvent(e)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="tdoa-fieldtest", description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--host", default="drifter3", help="buoy, for test calls and power over ssh")
+    ap.add_argument("--port", type=int, help="its wfb-ng radio port (default: the unit number in --host)")
+    ap.add_argument("--unit", help="its unit id in the stream (default: from --host)")
+    ap.add_argument("--udp-port", type=int, default=5600)
+    ap.add_argument("--key", default=str(Path.home() / ".config/drifter/wfb/gs.key"))
+    a = ap.parse_args(argv)
+    unit = a.unit or (a.host[len("drifter"):].lstrip("-_") if a.host.startswith("drifter") else a.host)
+    port = a.port if a.port is not None else (int(unit) if unit.isdigit() else 0)
+    pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
+    app = QApplication(sys.argv[:1])
+    w = FieldTest(a.host, port, unit, a.udp_port, a.key)
+    avail = app.primaryScreen().availableGeometry()
+    w.resize(min(1800, avail.width()), min(980, avail.height() - 40))  # leave room for the title bar
+    w.show()
+    return app.exec()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
