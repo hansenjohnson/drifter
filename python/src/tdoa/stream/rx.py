@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import fcntl
 import json
 import os
 import queue
@@ -296,19 +297,40 @@ class UnitRecorder:
 
 
 class Player:
-    """Pipes one unit's samples to an external player (default aplay; PipeWire handles it)."""
+    """Pipes one unit's samples to an external player (default aplay; PipeWire handles it).
+
+    Never blocks the caller: the player plays in real time, so audio that arrives in a burst after a
+    dropout (while it was playing silence) would otherwise pile up in the pipe until every write waits
+    for it, freezing whatever is calling. The pipe holds ~1 s; what doesn't fit is dropped (counted in
+    `dropped`), so playback can't fall behind. Don't write zero-filled gaps: the player has already
+    played silence for them."""
+
+    PIPE_BYTES = 16384  # ~0.9 s at 8820 Hz, 16-bit
 
     def __init__(self, cmd: str, rate: int):
         self.proc = subprocess.Popen(shlex.split(cmd.format(rate=rate)), stdin=subprocess.PIPE,
                                      stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.fd = self.proc.stdin.fileno()
+        try:
+            fcntl.fcntl(self.fd, getattr(fcntl, "F_SETPIPE_SZ", 1031), self.PIPE_BYTES)
+        except OSError:
+            pass
+        os.set_blocking(self.fd, False)
+        self.dropped = 0  # samples that didn't fit
 
     def write(self, x: np.ndarray) -> bool:
+        """False once the player has exited."""
+        data = np.clip(np.round(x * 32768.0), -32768, 32767).astype("<i2").tobytes()
+        i = 0
         try:
-            self.proc.stdin.write(np.clip(np.round(x * 32768.0), -32768, 32767).astype("<i2").tobytes())
-            self.proc.stdin.flush()
-            return True
-        except (BrokenPipeError, OSError):
+            # pipe writes of up to 4096 bytes go in whole or not at all, so samples stay aligned
+            for i in range(0, len(data), 4096):
+                os.write(self.fd, data[i:i + 4096])
+        except BlockingIOError:
+            self.dropped += (len(data) - i) // 2
+        except OSError:  # BrokenPipeError: the player exited
             return False
+        return True
 
     def close(self) -> None:
         try:
@@ -370,7 +392,7 @@ def main(argv: list[str] | None = None) -> int:
                 b = rx.blocks.get(timeout=0.05)
                 if a.out:
                     recorders.setdefault(b.unit, UnitRecorder(a.out, b.unit)).write(b)
-                if a.play is not None and b.unit == a.play:
+                if a.play is not None and b.unit == a.play and b.valid:
                     if player is None:
                         player = Player(a.play_cmd, int(round(b.fs)))
                     if not player.write(b.samples):

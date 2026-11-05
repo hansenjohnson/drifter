@@ -45,7 +45,7 @@ REPO = Path(__file__).resolve().parents[4]
 THROTTLE_BITS = {0: "UNDER-VOLTAGE now", 1: "frequency capped now", 2: "THROTTLED now", 3: "soft temp limit now",
                  16: "under-voltage since boot", 17: "freq capped since boot", 18: "throttled since boot",
                  19: "soft temp limit since boot"}
-METRICS_FIELDS = ["time", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
+METRICS_FIELDS = ["time", "dt", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
                   "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
                   "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
                   "throttled", "temp", "tx_power",
@@ -381,7 +381,7 @@ class FieldTest(QMainWindow):
 
         self.plots = {k: series_plot(t, u) for k, t, u in (
             ("rssi", "Signal strength", "dBm"), ("snr", "SNR", "dB"), ("loss", "Packet loss", "%"),
-            ("fec", "Error correction", "packets/s"), ("pkts", "Stream", "packets/s, ms"),
+            ("fec", "Error correction", "packets/s"), ("pkts", "Stream", "packets/s, s"),
             ("power", "Buoy core voltage / temperature", "V, °C/50"), ("dist", "Distance to buoy", "m"))}
         # signal against distance (all history, not a time axis)
         self.plots["rssi_dist"] = w = pg.PlotWidget()
@@ -400,7 +400,7 @@ class FieldTest(QMainWindow):
             "fec": self.plots["fec"].plot(name="recovered", pen=pen("#ab47bc")),
             "lostfec": self.plots["fec"].plot(name="lost", pen=pen("#ef5350")),
             "pps": self.plots["pkts"].plot(name="packets/s", pen=pen("#26a69a")),
-            "latency": self.plots["pkts"].plot(name="latency ms", pen=pen("#bdbdbd", 1)),
+            "latency": self.plots["pkts"].plot(name="latency s", pen=pen("#bdbdbd", 1)),
             "volts": self.plots["power"].plot(name="core V", pen=pen("#ffee58")),
             "temp": self.plots["power"].plot(name="temp/50", pen=pen("#ff7043", 1)),
             "dist": self.plots["dist"].plot(name="distance", pen=pen("#8d6e63", 2)),
@@ -537,7 +537,7 @@ class FieldTest(QMainWindow):
             self.playout.put(b)
         for b in self.playout.get(time.time()):
             self.waterfall.push(b.samples, b.valid, b.fs)
-            if self.listen.isChecked():
+            if self.listen.isChecked() and b.valid:  # gaps: the player already played silence
                 if self.player is None:
                     self.player = Player("aplay -q -t raw -f S16_LE -c 1 -r {rate}", int(round(b.fs)))
                 if not self.player.write(b.samples):
@@ -563,7 +563,7 @@ class FieldTest(QMainWindow):
         now = time.time()
         dt, since = now - self.last_tick, self.last_tick
         self.last_tick = now
-        row = {"time": round(now, 3)}
+        row = {"time": round(now, 3), "dt": round(dt, 3)}
 
         # radio link
         secs = self.wfb.since(since)
@@ -577,7 +577,10 @@ class FieldTest(QMainWindow):
             if last.rssi:
                 row.update(rssi_min=last.rssi[0], rssi=last.rssi[1], rssi_max=last.rssi[2],
                            snr_min=last.snr[0], snr=last.snr[1], snr_max=last.snr[2])
-                self._set("rssi", f"{last.rssi[1]} dBm (min {last.rssi[0]}, max {last.rssi[2]})")
+                if last.rssi[1] > -10:  # a few metres away at high power: the receiver is overloaded
+                    self._set("rssi", f"{last.rssi[1]} dBm: saturated, not a real reading (too close or too much power)", "warn")
+                else:
+                    self._set("rssi", f"{last.rssi[1]} dBm (min {last.rssi[0]}, max {last.rssi[2]})")
                 self._set("snr", f"{last.snr[1]} dB (min {last.snr[0]})", "ok" if last.snr[1] > 15 else "warn" if last.snr[1] > 8 else "bad")
             else:
                 self._set("rssi", "no frames heard", "bad")
@@ -646,7 +649,9 @@ class FieldTest(QMainWindow):
                       "ok" if rec_ and not rec_.get("xruns") else "bad")
             mode = gps.get("mode", 0)
             sats = gps.get("sats")
-            self._set("fix", f"{mode}D" + (f", {sats[0]} of {sats[1]} satellites" if sats else ""), "ok" if mode >= 2 else "bad")
+            # gpsd doesn't always report how many it sees (0), only how many it uses
+            seen = f"{sats[0]} of {sats[1]} satellites" if sats and sats[1] >= sats[0] > 0 else f"{sats[0]} satellites" if sats else ""
+            self._set("fix", f"{mode}D" + (f", {seen}" if seen else ""), "ok" if mode >= 2 else "bad")
             if "lat" in gps and mode >= 2:
                 self.buoy_pos = (gps["lat"], gps["lon"])
                 self._set("pos", f"{gps['lat']:.6f}, {gps['lon']:.6f}")
@@ -674,7 +679,7 @@ class FieldTest(QMainWindow):
             else:
                 self._set("radio", "not reported (update the buoy: ./push.sh)", "dim")
             test_ = st.get("test")
-            self._set("test", f"{test_['call']} ({row.get('test_pkts', 0)} pkts/s)" if test_ else "off")
+            self._set("test", f"{test_['call']} ({row.get('test_pkts', 0) / dt:.0f} pkts/s)" if test_ else "off")
         else:
             self._set("statusage", "no status yet", "bad")
 
@@ -696,9 +701,13 @@ class FieldTest(QMainWindow):
         col = lambda k: np.array([np.nan if r.get(k) is None else float(r[k]) for r in rows])
         for key, field_ in (("rssi", "rssi"), ("rssi_min", "rssi_min"), ("snr", "snr"), ("snr_min", "snr_min"),
                             ("raw_loss", "raw_loss_pct"), ("stream_loss", "stream_loss_pct"),
-                            ("fec", "fec_recovered"), ("lostfec", "lost_after_fec"), ("pps", "pkts"),
-                            ("latency", "latency_ms"), ("volts", "core_volts"), ("dist", "distance_m")):
+                            ("volts", "core_volts"), ("dist", "distance_m")):
             self.curves[key].setData(t, col(field_), connect="finite")
+        # counts per update, as rates: updates can come late (they did when playback blocked the GUI)
+        dt = np.nan_to_num(col("dt"), nan=1.0).clip(0.2)
+        for key, field_ in (("fec", "fec_recovered"), ("lostfec", "lost_after_fec"), ("pps", "pkts")):
+            self.curves[key].setData(t, col(field_) / dt, connect="finite")
+        self.curves["latency"].setData(t, col("latency_ms") / 1e3, connect="finite")
         self.curves["temp"].setData(t, col("temp") / 50, connect="finite")
         pts = [(r["distance_m"], r["rssi"]) for r in self.rows if r.get("distance_m") is not None and r.get("rssi") is not None]
         self.curves["rssi_dist"].setData([p[0] for p in pts], [p[1] for p in pts])

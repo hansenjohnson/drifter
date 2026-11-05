@@ -239,3 +239,19 @@ def test_stream_package_imports_only_stdlib_and_numpy():
             else:
                 continue
             assert set(names) <= allowed, f"{f.name} imports {names}"
+
+
+def test_player_never_blocks_and_stops_when_the_player_exits():
+    import time
+    from tdoa.stream.rx import Player
+
+    p = Player("sleep 3", 8820)  # never reads: the pipe fills at once
+    t = time.perf_counter()
+    assert p.write(np.zeros(10 * 8820, np.float32))  # 10 s of audio after a dropout
+    assert p.write(np.zeros(353, np.float32))
+    assert time.perf_counter() - t < 0.5 and p.dropped > 8 * 8820
+    p.close()
+    q = Player("true", 8820)
+    q.proc.wait()
+    assert not q.write(np.zeros(353, np.float32))
+    q.close()
