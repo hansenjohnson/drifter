@@ -89,3 +89,24 @@ def test_fieldtest_reference_and_metrics_file(tmp_path):
     (tmp_path / "metrics.csv").write_text("time,rssi\n1,-40\n")
     assert metrics_path(tmp_path).name.startswith("metrics-")           # older columns: new file
 
+
+def test_playout_releases_blocks_evenly_after_the_delay():
+    pytest.importorskip("PySide6.QtWidgets")
+    from types import SimpleNamespace
+    from tdoa.gui.fieldtest import Playout
+
+    blk = lambda t0, arrival: SimpleNamespace(t_first=t0, samples=np.zeros(353), fs=8820.0, arrival=arrival)
+    p = Playout(delay=2.5)
+    # a burst: 3 blocks captured 40 ms apart all arrive together at t=12
+    for i in range(3):
+        p.put(blk(10.0 + 0.04 * i, 12.0))
+    assert p.get(12.0) == []
+    assert len(p.get(10.04 + 2.5 + 0.001)) == 1          # each comes out 2.5 s after its capture
+    assert len(p.get(10.12 + 2.5 + 0.001)) == 2
+    p.put(blk(0.0, 20.0))                                  # no GPS time: by arrival
+    assert p.get(22.4) == [] and len(p.get(22.5)) == 1
+    p.put(blk(100.0, 20.0))                                # laptop clock behind GPS: never later than arrival + delay
+    assert len(p.get(22.5)) == 1
+    p.delay = 0
+    p.put(blk(10.0, 30.0))
+    assert len(p.get(0.0)) == 1                            # 0 = straight through

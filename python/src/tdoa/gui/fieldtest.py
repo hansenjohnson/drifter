@@ -147,6 +147,33 @@ class Waterfall:
         return np.clip(img, 0, contrast), n * self.fs / self.nfft
 
 
+class Playout:
+    """Hands received blocks on at a steady pace, `delay` seconds after their audio was captured.
+
+    With big FEC blocks the audio arrives in bursts (wfb_tx holds it ~2 s while it paces out a block's
+    recovery packets), so the spectrogram and the speaker would freeze and jump; held back by a bit
+    more than that, they scroll and play smoothly. delay 0 = pass blocks on as they arrive."""
+
+    def __init__(self, delay: float = 3.0):
+        self.delay = delay
+        self.q: deque = deque()
+
+    def put(self, b) -> None:
+        self.q.append(b)
+
+    def due(self, b) -> float:
+        end = b.t_first + b.samples.size / b.fs if b.t_first > 0 else b.arrival
+        # by GPS time, so blocks come out as evenly as they were captured; never later than delay after
+        # arrival, so a laptop clock behind GPS time can't hold them back
+        return min(end, b.arrival) + self.delay
+
+    def get(self, now: float) -> list:
+        out = []
+        while self.q and (self.delay <= 0 or self.due(self.q[0]) <= now):
+            out.append(self.q.popleft())
+        return out
+
+
 class Runner(QObject):
     """Runs a command in a thread and reports its output."""
     done = Signal(str, str)  # tag, text
@@ -184,6 +211,7 @@ class FieldTest(QMainWindow):
         self.laptop_gps = GpsdWatcher()  # only if the laptop runs gpsd with a GPS
         self.laptop_gps.start()
         self.waterfall = Waterfall()
+        self.playout = Playout()
         self.player: Player | None = None
         self.recorder: UnitRecorder | None = None
         self.metrics_f = self.metrics_w = self.status_f = None
@@ -332,14 +360,20 @@ class FieldTest(QMainWindow):
             self.fmax.addItem(f"{f} Hz", f)
         self.fmax.setCurrentIndex(2)
         self.contrast = QDoubleSpinBox(decimals=0, minimum=5, maximum=60, value=30, suffix=" dB")
+        self.smooth = QDoubleSpinBox(decimals=1, minimum=0, maximum=8, singleStep=0.5, value=3.0, suffix=" s")
+        self.smooth.setToolTip("Show and play the audio this long after it was captured, so it scrolls smoothly: the "
+                               "robust link delivers it in ~2 s bursts. 0 = as it arrives; ~4.5 s also hides the pause while "
+                               "a block is repaired. Recording is not delayed.")
+        self.smooth.valueChanged.connect(lambda v: setattr(self.playout, "delay", v))
         sbar = QHBoxLayout()
         for w in (QLabel("<b>Spectrogram</b> (last 30 s; black = dropped audio)"), QLabel("Max freq"), self.fmax,
+                  QLabel("Smoothing"), self.smooth,
                   QLabel("Contrast"), self.contrast):
             sbar.addWidget(w)
         sbar.addStretch()
         self.spec = pg.PlotWidget()
         self.spec.setLabel("left", "Hz")
-        self.spec.setLabel("bottom", "seconds ago")
+        self.spec.setLabel("bottom", "seconds ago (plus the smoothing delay)")
         self.spec.setMouseEnabled(x=False, y=False)
         self.img = pg.ImageItem(axisOrder="row-major")
         self.img.setColorMap(pg.colormap.get("magma"))
@@ -496,11 +530,13 @@ class FieldTest(QMainWindow):
             n += 1
             if b.unit != self.unit:
                 continue
-            self.waterfall.push(b.samples, b.valid, b.fs)
             if b.valid:
                 self.packet_s = b.samples.size / b.fs
             if self.recorder:
                 self.recorder.write(b)
+            self.playout.put(b)
+        for b in self.playout.get(time.time()):
+            self.waterfall.push(b.samples, b.valid, b.fs)
             if self.listen.isChecked():
                 if self.player is None:
                     self.player = Player("aplay -q -t raw -f S16_LE -c 1 -r {rate}", int(round(b.fs)))
