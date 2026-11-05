@@ -9,7 +9,7 @@
 # - the patched RTL8812AU driver wfb-ng needs (svpcom/rtl8812au, pinned) via DKMS, so kernel
 #   updates rebuild it; its USB 3 mode switch is turned off (the adapter drops off the bus
 #   when it tries it, and USB 2 is plenty), and the in-tree rtw88_8812au driver is blocked
-# - wfb-ng (svpcom/wfb-ng, pinned): wfb_tx, wfb_rx, wfb_keygen in /usr/local/bin
+# - wfb-ng (svpcom/wfb-ng, pinned): wfb_tx, wfb_rx, wfb_keygen, wfb_tx_cmd in /usr/local/bin
 # - wfb-setup.sh in /usr/local/sbin; radio settings in /etc/default/drifter-wfb (kept if present)
 # --boat also: monitor mode whenever the adapter is plugged in (udev rule + drifter-wfb-monitor.service),
 #   and lets wfb_rx capture without root (setcap).
@@ -73,13 +73,14 @@ modprobe -r rtw88_8812au 2>/dev/null || true
 lsmod | grep -q '^88XXau_wfb' || modprobe 88XXau_wfb
 
 echo "== wfb-ng (${WFB_COMMIT:0:7})"
-if [ "$(git -C "$WFB_SRC" rev-parse HEAD 2>/dev/null)" = "$WFB_COMMIT" ] && [ -x /usr/local/bin/wfb_tx ]; then
+WFB_BINS=(wfb_tx wfb_rx wfb_keygen wfb_tx_cmd)  # wfb_tx_cmd changes FEC/radio settings of a running wfb_tx
+if [ "$(git -C "$WFB_SRC" rev-parse HEAD 2>/dev/null)" = "$WFB_COMMIT" ] && [ -x /usr/local/bin/wfb_tx_cmd ]; then
     echo "  already installed"
 else
     fetch "$WFB_REPO" "$WFB_COMMIT" "$WFB_SRC"
-    make -s -C "$WFB_SRC" -j"$(nproc)" VERSION=0.0.0 COMMIT="$WFB_COMMIT" wfb_tx wfb_rx wfb_keygen
-    install -m 755 "$WFB_SRC/wfb_tx" "$WFB_SRC/wfb_rx" "$WFB_SRC/wfb_keygen" /usr/local/bin/
-    echo "  installed wfb_tx, wfb_rx, wfb_keygen"
+    make -s -C "$WFB_SRC" -j"$(nproc)" VERSION=0.0.0 COMMIT="$WFB_COMMIT" "${WFB_BINS[@]}"
+    for b in "${WFB_BINS[@]}"; do install -m 755 "$WFB_SRC/$b" /usr/local/bin/; done
+    echo "  installed ${WFB_BINS[*]}"
 fi
 
 echo "== Settings"
@@ -95,15 +96,21 @@ EOF
 fi
 if [ ! -f /etc/default/drifter-wfb ]; then
     cat > /etc/default/drifter-wfb <<'EOF'
-# wfb-ng radio settings (drifter repo: src/install-wfb.sh). Both ends must use the same channel.
+# wfb-ng radio settings (drifter repo: src/install-wfb.sh; change with src/wfb-radio.sh).
+# Both ends must use the same channel.
 WFB_CHANNEL=165          # 5825 MHz (UNII-3): no radar detection needed, allowed outdoors in the US
 WFB_TXPOWER_INDEX=20     # driver power index 1-63 (63 = max): low on the bench, within FCC limits in the field
-# Buoys only (wfb-tx.service):
+# Buoys only (wfb-tx.service). "robust" profile: rides through ~2 s dropouts, for up to ~2-4 s latency.
 #WFB_RADIO_PORT=3        # default: the unit number from the hostname (drifter3 -> 3)
-WFB_MCS=1
-WFB_FEC_K=8              # 8 data packets ...
-WFB_FEC_N=12             # ... sent as 12 (4 recovery packets per block)
+WFB_FEC_K=100            # 100 data packets (~4 s of audio in 40 ms packets) ...
+WFB_FEC_N=200            # ... sent as 200: a whole block's worth can be lost and rebuilt
+WFB_FEC_DELAY_US=20000   # recovery packets 20 ms apart (~2 s, half the block), so one fade can't take half a block
+WFB_MCS=0                # most robust modulation (plenty for ~0.14 Mbit/s of audio)
+WFB_STBC=1               # send on both antennas (diversity against sea-surface fading)
+WFB_LDPC=1               # stronger radio-level coding (both ends RTL8812AU)
 WFB_KEY=/etc/drifter-wfb/drone.key
+# Boat only (wfb-rx.sh, tdoa-fieldtest): how long wfb_rx waits to repair a block before giving up
+WFB_RX_BLOCK_TIMEOUT_MS=6000
 EOF
     echo "  wrote /etc/default/drifter-wfb"
 else

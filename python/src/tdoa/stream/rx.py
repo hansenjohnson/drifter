@@ -338,7 +338,9 @@ def main(argv: list[str] | None = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--port", type=int, default=5600)
     ap.add_argument("--bind", default="0.0.0.0")
-    ap.add_argument("--latency", type=float, default=0.5, help="jitter buffer (s) before a missing packet is a gap")
+    ap.add_argument("--latency", type=float, default=6.0,
+                    help="how long (s) to wait for a missing packet before it is a gap; covers wfb-ng's FEC "
+                         "repairs of up to ~4 s blocks (audio after a gap waits for it)")
     ap.add_argument("--out", metavar="DIR", help="save audio, timing, stats.csv and status.jsonl here")
     ap.add_argument("--play", metavar="UNIT", help="listen to this unit")
     ap.add_argument("--play-cmd", default="aplay -q -t raw -f S16_LE -c 1 -r {rate}")

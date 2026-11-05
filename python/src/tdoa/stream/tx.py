@@ -224,7 +224,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--dest", action="append", help="HOST:PORT to send to (repeatable; default 127.0.0.1:5600)")
     ap.add_argument("--unit", help="unit id (default: from the tap, or the hostname for --source test)")
     ap.add_argument("--rate", type=int, default=8820, help="stream sample rate (must divide 44100)")
-    ap.add_argument("--frame-ms", type=float, default=20.0, help="audio per packet")
+    ap.add_argument("--frame-ms", type=float, default=40.0,
+                    help="audio per packet (fewer, bigger packets make wfb-ng's 100-packet FEC blocks span ~4 s)")
     ap.add_argument("--status-interval", type=float, default=5.0)
     ap.add_argument("--data-dir", default="/external/drifter", help="for the free-space figure")
     ap.add_argument("--version-file", default="/home/admin/drifter/VERSION")

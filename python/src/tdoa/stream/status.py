@@ -60,6 +60,70 @@ def pi_health() -> dict:
     return out
 
 
+def wfb_radio() -> dict | None:
+    """Channel and transmit power of the wfb-ng adapter (patched rtl88xxau_wfb driver), if present."""
+    iw = shutil.which("iw") or "/usr/sbin/iw"
+    try:
+        devs = os.listdir("/sys/class/net")
+    except OSError:
+        return None
+    for dev in devs:
+        drv = os.path.realpath(f"/sys/class/net/{dev}/device/driver")
+        if os.path.basename(drv) != "rtl88xxau_wfb":
+            continue
+        out = _run([iw, "dev", dev, "info"]) or ""
+        radio: dict = {"if": dev}
+        for line in out.splitlines():
+            w = line.split()
+            if w[:1] == ["channel"] and len(w) > 1:
+                radio["ch"] = int(w[1])
+            elif w[:1] == ["txpower"] and len(w) > 1:
+                # the driver reports a forced power index as negative "dBm"; positive = its own default
+                v = float(w[1])
+                radio["power"] = int(round(-v)) if v < 0 else "default"
+            elif w[:1] == ["type"] and len(w) > 1:
+                radio["mode"] = w[1]
+        radio.update(wfb_link_settings())
+        return radio
+    return None
+
+
+def _settings(path: str = "/etc/default/drifter-wfb") -> dict[str, str]:
+    out = {}
+    try:
+        with open(path) as f:
+            for line in f:
+                k, sep, v = line.partition("=")
+                if sep and k.strip().startswith("WFB_"):
+                    out[k.strip()] = v.split("#")[0].strip()
+    except OSError:
+        pass
+    return out
+
+
+def wfb_link_settings() -> dict:
+    """FEC and radio coding of the running wfb_tx (via wfb_tx_cmd), else from the settings file."""
+    conf = _settings()
+    port = conf.get("WFB_CONTROL_PORT", "8000")
+    cmd = shutil.which("wfb_tx_cmd") or "/usr/local/bin/wfb_tx_cmd"
+    live = {}
+    for what in ("get_fec", "get_radio"):
+        out = _run([cmd, port, what], timeout=2)
+        for line in (out or "").splitlines():
+            k, _, v = line.partition("=")
+            if v.strip().lstrip("-").isdigit():
+                live[k.strip()] = int(v)
+    if "k" in live and "mcs_index" in live:
+        return {"fec": [live["k"], live["n"]], "mcs": live["mcs_index"], "stbc": live["stbc"], "ldpc": live["ldpc"],
+                "live": True}
+    try:
+        return {"fec": [int(conf.get("WFB_FEC_K", 100)), int(conf.get("WFB_FEC_N", 200))],
+                "mcs": int(conf.get("WFB_MCS", 0)), "stbc": int(conf.get("WFB_STBC", 1)),
+                "ldpc": int(conf.get("WFB_LDPC", 1)), "live": False}
+    except ValueError:
+        return {}
+
+
 def uptime_s() -> float | None:
     try:
         with open("/proc/uptime") as f:
@@ -136,7 +200,8 @@ def snapshot(gpsd: GpsdWatcher | None, data_dir: str, version_file: str) -> dict
     out = {"t": round(time.time(), 3), "host": socket.gethostname()}
     for key, value in (("ver", code_version(version_file)), ("up", uptime_s()),
                        ("gps", gpsd.summary() if gpsd else None), ("chrony", chrony()),
-                       ("pi", pi_health() or None), ("disk_gb", disk_free_gb(data_dir))):
+                       ("pi", pi_health() or None), ("disk_gb", disk_free_gb(data_dir)),
+                       ("radio", wfb_radio())):
         if value is not None:
             out[key] = value
     return out
