@@ -13,7 +13,9 @@
 # (the git commit of this repo, recorded in every .log). It then restarts recording and shows the
 # start of its log; the new run starts a new dep_NN folder. With --provision it runs provision.sh
 # first and reboots the Pi if needed. On units with the wfb-ng radio installed it also copies
-# the buoy key (~/.config/drifter/wfb/drone.key) and enables wfb-tx and stream.
+# the buoy key (~/.config/drifter/wfb/drone.key) and enables wfb-tx and stream. It also enables
+# net-backup.service and backs up the Pi's network profiles, which are restored at boot if a power
+# cut wipes them (net-backup.sh).
 
 set -euo pipefail
 
@@ -21,10 +23,11 @@ REMOTE_USER="admin"
 REMOTE_DIR="/home/admin/drifter"    # must match deploy.service and SCRIPT_DIR in deploy.sh
 REPO="$(cd "$(dirname "$0")" && pwd)"
 FILES=(deploy.sh recorder.py provision.sh deploy.service stream.service
-       install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-tx.service wfb-power.sh wfb-radio.sh)
+       install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-tx.service wfb-power.sh wfb-radio.sh
+       net-backup.sh net-backup.service)
 WFB_KEY="$HOME/.config/drifter/wfb/drone.key"   # buoy key for the wfb-ng link (wfb_keygen)
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 RESTART=1
 PROVISION=0
@@ -112,15 +115,18 @@ push_one() {
 set -e
 sudo -n true 2>/dev/null || { echo "sudo on \$(hostname) needs a password; push.sh expects passwordless sudo for $user" >&2; exit 1; }
 cd $REMOTE_DIR
-chmod +x deploy.sh recorder.py provision.sh install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-power.sh wfb-radio.sh
+chmod +x deploy.sh recorder.py provision.sh install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-power.sh wfb-radio.sh net-backup.sh
 echo '$VERSION_LINE' > VERSION
 sudo install -m 644 deploy.service /etc/systemd/system/deploy.service
 # streaming is started by hand for now (sudo systemctl start stream); its destination is in stream.env
 sudo install -m 644 stream.service /etc/systemd/system/stream.service
 [ -f stream.env ] || echo "STREAM_DEST=127.0.0.1:5600" > stream.env
 sudo install -m 644 wfb-tx.service /etc/systemd/system/wfb-tx.service
+sudo install -m 644 net-backup.service /etc/systemd/system/net-backup.service
 sudo systemctl daemon-reload
-sudo systemctl enable --quiet deploy.service
+sudo systemctl enable --quiet deploy.service net-backup.service
+# back up the network profiles (Wi-Fi passwords), restored at boot if a power cut wipes them
+sudo ./net-backup.sh
 # units with the radio stream from boot: wfb_tx, and stream_tx feeding it
 if [ -x /usr/local/bin/wfb_tx ] && sudo test -f /etc/drifter-wfb/drone.key; then
     sudo systemctl enable --quiet wfb-tx.service stream.service

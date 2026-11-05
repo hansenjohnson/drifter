@@ -361,6 +361,8 @@ Test
 - Start recording using this job: `sudo systemctl start deploy.service`
 - Reboot the Pi and confirm recording starts automatically
 
+Power cuts: the buoys are switched off by pulling power, and a cut just after a file is rewritten can leave it empty. This once wiped drifter3's Wi-Fi profile, so it booted fine but never joined the network (to get in without Wi-Fi: a USB Ethernet cable to the laptop, `ping -6 -c2 ff02::1%IFACE` to find the Pi's `fe80::` address, then `ssh -6 admin@fe80::...%IFACE`). `push.sh` installs [src/net-backup.sh](src/net-backup.sh) and `net-backup.service`: each push backs up the network profiles to `/var/lib/drifter-net-backup` (root only), and each boot restores any that were wiped, before NetworkManager starts. After adding a Wi-Fi network by hand, run `sudo /home/admin/drifter/net-backup.sh` (or push) to back it up; `--status` shows what is backed up.
+
 12. Live streaming (optional)
 
 `push.sh` installs `stream.service`, which sends live audio and status (see `python/README.md`, "Live streaming"). It is not enabled by default. To stream to a laptop on the same network:
