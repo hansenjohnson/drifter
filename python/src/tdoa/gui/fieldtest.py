@@ -7,6 +7,8 @@ Starts wfb_rx itself (src/install-wfb.sh --boat must have been run) and receives
 tdoa.stream.rx. Shows signal strength, SNR, on-air and residual packet loss, error correction,
 latency, the buoy's core voltage / throttling / temperature, GPS and PPS lock, and its radio
 settings, each second; Record saves a per-second CSV of all of it plus the audio and status.
+Distance to the buoy (and signal strength against it) is measured from the laptop's GPS if gpsd has
+a fix, else from a fixed reference: --ref LAT,LON, typed in, or the buoy's position at the start.
 
 Test calls and link settings are changed over ssh (tdoa-testcall, src/wfb-radio.sh), which needs
 an IP connection to the buoy: shore Wi-Fi or a hotspot both join. The radio link is one-way.
@@ -43,6 +45,11 @@ REPO = Path(__file__).resolve().parents[4]
 THROTTLE_BITS = {0: "UNDER-VOLTAGE now", 1: "frequency capped now", 2: "THROTTLED now", 3: "soft temp limit now",
                  16: "under-voltage since boot", 17: "freq capped since boot", 18: "throttled since boot",
                  19: "soft temp limit since boot"}
+METRICS_FIELDS = ["time", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
+                  "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
+                  "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
+                  "throttled", "temp", "tx_power",
+                  "buoy_lat", "buoy_lon", "laptop_lat", "laptop_lon", "ref_lat", "ref_lon", "distance_m"]
 COLORS = {"ok": "#2e7d32", "warn": "#ef6c00", "bad": "#c62828", "dim": "#757575"}
 
 
@@ -65,6 +72,26 @@ def radio_text(r: dict) -> str:
         out += (f"; FEC {k}/{n}, MCS {r.get('mcs', '?')}, STBC {'on' if r.get('stbc') else 'off'}, "
                 f"LDPC {'on' if r.get('ldpc') else 'off'}" + ("" if r.get("live", True) else " (from settings)"))
     return out
+
+
+def metrics_path(d: Path) -> Path:
+    """d/metrics.csv, or a new metrics-<time>.csv if that one has other columns (an older version's)."""
+    path = d / "metrics.csv"
+    try:
+        with open(path) as f:
+            head = f.readline().strip()
+    except OSError:
+        return path
+    return path if head in ("", ",".join(METRICS_FIELDS)) else d / f"metrics-{datetime.now():%H%M%S}.csv"
+
+
+def parse_latlon(text: str) -> tuple[float, float] | None:
+    """(lat, lon) from 'lat, lon' (comma or space separated), None if blank or invalid."""
+    try:
+        lat, lon = (float(v) for v in text.replace(",", " ").split())
+    except ValueError:
+        return None
+    return (lat, lon) if -90 <= lat <= 90 and -180 <= lon <= 180 else None
 
 
 def throttle_text(flags: str | None) -> tuple[str, str]:
@@ -146,7 +173,7 @@ def series_plot(title: str, units: str) -> pg.PlotWidget:
 
 
 class FieldTest(QMainWindow):
-    def __init__(self, host: str, radio_port: int, unit: str, udp_port: int, key: str):
+    def __init__(self, host: str, radio_port: int, unit: str, udp_port: int, key: str, ref: str = ""):
         super().__init__()
         self.setWindowTitle(f"Drifter field test: {host} (radio port {radio_port})")
         self.host, self.radio_port, self.unit, self.key = host, radio_port, unit, key
@@ -162,6 +189,9 @@ class FieldTest(QMainWindow):
         self.metrics_f = self.metrics_w = self.status_f = None
         self.rows: deque[dict] = deque(maxlen=3600)
         self.prev_stats = None
+        self.packet_s: float | None = None  # audio per packet (stream_tx --frame-ms), from the stream
+        self.buoy_pos: tuple[float, float] | None = None
+        self.pkt_hist: deque[tuple[float, int]] = deque(maxlen=8)  # (dt, packets) of recent ticks
         self.last_tick = time.time()
         self.link_error = ""
         self.runner = Runner()
@@ -214,8 +244,20 @@ class FieldTest(QMainWindow):
         left.addWidget(box("Buoy power", [("volts", "Core voltage"), ("throttled", "Power flags"),
                                           ("temp", "Temperature"), ("load", "CPU load"), ("disk", "Disk free"),
                                           ("rec", "Recorder")]))
-        left.addWidget(box("Buoy GPS, clock and radio", [("fix", "Fix"), ("pos", "Position"), ("dist", "Distance"),
-                                                         ("sync", "Clock"), ("radio", "Radio")]))
+        gps_box = box("Buoy GPS, clock and radio", [("fix", "Fix"), ("pos", "Position"), ("dist", "Distance"),
+                                                     ("sync", "Clock"), ("radio", "Radio")])
+        self.ref = QLineEdit(ref)
+        self.ref.setPlaceholderText("lat, lon (blank: the laptop's GPS)")
+        self.ref.setToolTip("Where distance is measured from when the laptop has no GPS fix")
+        here = QPushButton("Buoy is here")
+        here.setToolTip("Use the buoy's current position as the reference (start the range test next to it)")
+        here.clicked.connect(lambda: self.buoy_pos and self.ref.setText(f"{self.buoy_pos[0]:.6f}, {self.buoy_pos[1]:.6f}"))
+        rl = QHBoxLayout()
+        rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(self.ref, 1)
+        rl.addWidget(here)
+        gps_box.layout().addRow("Reference", rl)
+        left.addWidget(gps_box)
 
         tc = QGroupBox("Test calls (over ssh)")
         tg = QGridLayout(tc)
@@ -306,7 +348,13 @@ class FieldTest(QMainWindow):
         self.plots = {k: series_plot(t, u) for k, t, u in (
             ("rssi", "Signal strength", "dBm"), ("snr", "SNR", "dB"), ("loss", "Packet loss", "%"),
             ("fec", "Error correction", "packets/s"), ("pkts", "Stream", "packets/s, ms"),
-            ("power", "Buoy core voltage / temperature", "V, °C/50"))}
+            ("power", "Buoy core voltage / temperature", "V, °C/50"), ("dist", "Distance to buoy", "m"))}
+        # signal against distance (all history, not a time axis)
+        self.plots["rssi_dist"] = w = pg.PlotWidget()
+        w.setTitle("Signal vs distance", size="9pt")
+        w.setLabel("left", "dBm")
+        w.setLabel("bottom", "m")
+        w.showGrid(x=True, y=True, alpha=0.25)
         pen = lambda c, w=1.5, s=Qt.SolidLine: pg.mkPen(c, width=w, style=s)
         self.curves = {
             "rssi": self.plots["rssi"].plot(name="avg", pen=pen("#29b6f6")),
@@ -321,13 +369,17 @@ class FieldTest(QMainWindow):
             "latency": self.plots["pkts"].plot(name="latency ms", pen=pen("#bdbdbd", 1)),
             "volts": self.plots["power"].plot(name="core V", pen=pen("#ffee58")),
             "temp": self.plots["power"].plot(name="temp/50", pen=pen("#ff7043", 1)),
+            "dist": self.plots["dist"].plot(name="distance", pen=pen("#8d6e63", 2)),
+            "rssi_dist": self.plots["rssi_dist"].plot(pen=None, symbol="o", symbolSize=4, symbolPen=None,
+                                                      symbolBrush=pg.mkBrush(41, 182, 246, 120)),
         }
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         for i, k in enumerate(self.plots):
-            grid.addWidget(self.plots[k], i // 3, i % 3)
+            grid.addWidget(self.plots[k], i // 4, i % 4)
         for k in list(self.plots)[1:]:
-            self.plots[k].setXLink(self.plots["rssi"])
+            if k != "rssi_dist":
+                self.plots[k].setXLink(self.plots["rssi"])
         right = QVBoxLayout()
         right.addLayout(sbar)
         self.spec.setMinimumHeight(220)
@@ -378,8 +430,9 @@ class FieldTest(QMainWindow):
             d = Path(self.out_dir.text())
             d.mkdir(parents=True, exist_ok=True)
             self.recorder = UnitRecorder(str(d), self.unit)
-            new = not (d / "metrics.csv").exists()
-            self.metrics_f = open(d / "metrics.csv", "a", newline="")
+            path = metrics_path(d)
+            new = not path.exists()
+            self.metrics_f = open(path, "a", newline="")
             self.metrics_w = None
             self._metrics_new = new
             self.status_f = open(d / "status.jsonl", "a")
@@ -444,6 +497,8 @@ class FieldTest(QMainWindow):
             if b.unit != self.unit:
                 continue
             self.waterfall.push(b.samples, b.valid, b.fs)
+            if b.valid:
+                self.packet_s = b.samples.size / b.fs
             if self.recorder:
                 self.recorder.write(b)
             if self.listen.isChecked():
@@ -499,7 +554,8 @@ class FieldTest(QMainWindow):
             self._set("lostfec", f"{lost / dt:.1f}/s", "ok" if lost == 0 else "bad")
             if last.fec:
                 k, n = last.fec
-                self._set("block", f"{k}/{n} (~{k / 51:.1f} s of audio)" + (f", MCS {last.mcs}" if last.mcs is not None else ""))
+                audio = f" (~{k * self.packet_s:.1f} s of audio)" if self.packet_s else ""
+                self._set("block", f"{k}/{n}{audio}" + (f", MCS {last.mcs}" if last.mcs is not None else ""))
                 row.update(fec_k=k, fec_n=n)
             if last.mcs is not None:
                 row["mcs"] = last.mcs
@@ -522,7 +578,13 @@ class FieldTest(QMainWindow):
             med = 1e3 * lat[len(lat) // 2] if lat else None
             row.update(pkts=rec, lost=lost, stream_loss_pct=loss, latency_ms=med, test_pkts=test, late=late)
             self._set("late", f"{late} (arrived after their gap was filled)" if late else "0", "warn" if late else None)
-            self._set("pkts", f"{rec / dt:.0f}/s (expect 50)", "ok" if rec / dt > 45 else "warn" if rec else "bad")
+            # averaged over 8 s: with big FEC blocks the audio comes in bursts (wfb_tx holds it while it
+            # paces out recovery packets), so a single second can be empty on a healthy link
+            self.pkt_hist.append((dt, rec))
+            rate = sum(n for _, n in self.pkt_hist) / sum(d for d, _ in self.pkt_hist)
+            expect = 1 / self.packet_s if self.packet_s else 25.0
+            self._set("pkts", f"{rate:.0f}/s over {sum(d for d, _ in self.pkt_hist):.0f} s (expect {expect:.0f})",
+                      "ok" if rate > 0.9 * expect else "warn" if rate else "bad")
             self._set("loss", f"{loss:.1f}%" if loss is not None else "-", None if loss is None else "ok" if loss < 1 else "warn" if loss < 10 else "bad")
             self._set("latency", f"{med:.0f} ms (laptop clock)" if med is not None else "-")
             self.prev_stats = stats
@@ -549,16 +611,24 @@ class FieldTest(QMainWindow):
             mode = gps.get("mode", 0)
             sats = gps.get("sats")
             self._set("fix", f"{mode}D" + (f", {sats[0]} of {sats[1]} satellites" if sats else ""), "ok" if mode >= 2 else "bad")
-            if "lat" in gps:
+            if "lat" in gps and mode >= 2:
+                self.buoy_pos = (gps["lat"], gps["lon"])
                 self._set("pos", f"{gps['lat']:.6f}, {gps['lon']:.6f}")
                 row.update(buoy_lat=gps["lat"], buoy_lon=gps["lon"])
                 t = self.laptop_gps.tpv
+                fixed = parse_latlon(self.ref.text())
                 if t and t.get("mode", 0) >= 2 and "lat" in t:
-                    d = distance_m((t["lat"], t["lon"]), (gps["lat"], gps["lon"]))
-                    self._set("dist", f"{d:.0f} m")
+                    d = distance_m((t["lat"], t["lon"]), self.buoy_pos)
+                    self._set("dist", f"{d:.0f} m (from the laptop's GPS)")
                     row.update(distance_m=round(d, 1), laptop_lat=t["lat"], laptop_lon=t["lon"])
+                elif fixed:
+                    d = distance_m(fixed, self.buoy_pos)
+                    self._set("dist", f"{d:.0f} m (from the reference)")
+                    row.update(distance_m=round(d, 1), ref_lat=fixed[0], ref_lon=fixed[1])
                 else:
-                    self._set("dist", "- (no GPS on the laptop: run gpsd with a USB GPS)", "dim")
+                    self._set("dist", "- (set a reference below, or run gpsd with a USB GPS on the laptop)", "dim")
+            elif "lat" not in gps:
+                self._set("dist", "- (buoy has no GPS fix)", "dim")
             self._set("sync", "locked to PPS" if ch.get("locked") else f"{ch.get('ref', '?')} {ch.get('leap', '')}",
                       "ok" if ch.get("locked") else "bad")
             radio = st.get("radio") or {}
@@ -577,12 +647,7 @@ class FieldTest(QMainWindow):
         self._plot(now)
         if self.metrics_f:
             if self.metrics_w is None:
-                fields = ["time", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
-                          "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
-                          "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
-                          "throttled", "temp", "tx_power",
-                          "buoy_lat", "buoy_lon", "laptop_lat", "laptop_lon", "distance_m"]
-                self.metrics_w = csv.DictWriter(self.metrics_f, fieldnames=fields, extrasaction="ignore")
+                self.metrics_w = csv.DictWriter(self.metrics_f, fieldnames=METRICS_FIELDS, extrasaction="ignore")
                 if self._metrics_new:
                     self.metrics_w.writeheader()
             self.metrics_w.writerow(row)
@@ -596,9 +661,11 @@ class FieldTest(QMainWindow):
         for key, field_ in (("rssi", "rssi"), ("rssi_min", "rssi_min"), ("snr", "snr"), ("snr_min", "snr_min"),
                             ("raw_loss", "raw_loss_pct"), ("stream_loss", "stream_loss_pct"),
                             ("fec", "fec_recovered"), ("lostfec", "lost_after_fec"), ("pps", "pkts"),
-                            ("latency", "latency_ms"), ("volts", "core_volts")):
+                            ("latency", "latency_ms"), ("volts", "core_volts"), ("dist", "distance_m")):
             self.curves[key].setData(t, col(field_), connect="finite")
         self.curves["temp"].setData(t, col("temp") / 50, connect="finite")
+        pts = [(r["distance_m"], r["rssi"]) for r in self.rows if r.get("distance_m") is not None and r.get("rssi") is not None]
+        self.curves["rssi_dist"].setData([p[0] for p in pts], [p[1] for p in pts])
         losses = np.concatenate([col("raw_loss_pct"), col("stream_loss_pct")])
         top = np.nanmax(losses) if np.isfinite(losses).any() else 0
         self.plots["loss"].setYRange(0, max(5.0, 1.1 * top), padding=0)  # 0-5 % at least, never negative
@@ -624,12 +691,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--unit", help="its unit id in the stream (default: from --host)")
     ap.add_argument("--udp-port", type=int, default=5600)
     ap.add_argument("--key", default=str(Path.home() / ".config/drifter/wfb/gs.key"))
+    ap.add_argument("--ref", default="", metavar="LAT,LON",
+                    help="measure distance from here when the laptop has no GPS (can be changed in the window)")
     a = ap.parse_args(argv)
+    if a.ref and parse_latlon(a.ref) is None:
+        ap.error("--ref must be LAT,LON in degrees")
     unit = a.unit or (a.host[len("drifter"):].lstrip("-_") if a.host.startswith("drifter") else a.host)
     port = a.port if a.port is not None else (int(unit) if unit.isdigit() else 0)
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
     app = QApplication(sys.argv[:1])
-    w = FieldTest(a.host, port, unit, a.udp_port, a.key)
+    w = FieldTest(a.host, port, unit, a.udp_port, a.key, a.ref)
     avail = app.primaryScreen().availableGeometry()
     w.resize(min(1800, avail.width()), min(980, avail.height() - 40))  # leave room for the title bar
     w.show()

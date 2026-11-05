@@ -74,3 +74,18 @@ def test_fieldtest_radio_settings(tmp_path):
     f = tmp_path / "drifter-wfb"
     f.write_text("WFB_CHANNEL=165\nWFB_RX_BLOCK_TIMEOUT_MS=7000   # comment\n")
     assert rx_block_timeout_ms(str(f)) == 7000 and rx_block_timeout_ms(str(tmp_path / "missing")) == 6000
+
+
+def test_fieldtest_reference_and_metrics_file(tmp_path):
+    pytest.importorskip("PySide6.QtWidgets")
+    from tdoa.gui.fieldtest import METRICS_FIELDS, metrics_path, parse_latlon
+
+    assert parse_latlon("41.523456, -70.671234") == (41.523456, -70.671234)
+    assert parse_latlon("41.5 -70.6") == (41.5, -70.6)
+    assert parse_latlon("") is None and parse_latlon("41.5") is None and parse_latlon("95, 10") is None
+    assert metrics_path(tmp_path) == tmp_path / "metrics.csv"           # new
+    (tmp_path / "metrics.csv").write_text(",".join(METRICS_FIELDS) + "\n1\n")
+    assert metrics_path(tmp_path) == tmp_path / "metrics.csv"           # same columns: append
+    (tmp_path / "metrics.csv").write_text("time,rssi\n1,-40\n")
+    assert metrics_path(tmp_path).name.startswith("metrics-")           # older columns: new file
+
