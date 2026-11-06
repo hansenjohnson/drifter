@@ -69,11 +69,55 @@ def test_fieldtest_radio_settings(tmp_path):
     pytest.importorskip("PySide6.QtWidgets")
     from tdoa.gui.fieldtest import radio_text, rx_block_timeout_ms
     assert radio_text({"ch": 165, "power": 40, "fec": [100, 200], "mcs": 0, "stbc": 1, "ldpc": 1, "live": True}) == \
-        "channel 165, power 40; FEC 100/200, MCS 0, STBC on, LDPC on"
-    assert radio_text({"ch": 165, "power": "default"}) == "channel 165, power default"
+        "channel 165 (5.825 GHz), power 40; FEC 100/200, MCS 0, STBC on, LDPC on"
+    assert radio_text({"ch": 6, "power": "default"}) == "channel 6 (2.437 GHz), power default"
+    assert radio_text({"power": 20}) == "channel ?, power 20"
     f = tmp_path / "drifter-wfb"
     f.write_text("WFB_CHANNEL=165\nWFB_RX_BLOCK_TIMEOUT_MS=7000   # comment\n")
     assert rx_block_timeout_ms(str(f)) == 7000 and rx_block_timeout_ms(str(tmp_path / "missing")) == 6000
+
+
+# `iw dev wlx00c0cabda60f info` on the laptop, 2026-11-04
+IW_INFO = """Interface wlx00c0cabda60f
+\tifindex 5
+\twdev 0x100000001
+\taddr 00:c0:ca:bd:a6:0f
+\ttype monitor
+\twiphy 1
+\tchannel 165 (5825 MHz), width: 20 MHz, center1: 5825 MHz
+\ttxpower -40.00 dBm
+"""
+
+
+def test_fieldtest_channels():
+    pytest.importorskip("PySide6.QtWidgets")
+    from tdoa.gui.fieldtest import CHANNELS, band, channel_label, channel_mhz, iw_channel
+
+    assert [channel_mhz(c) for c in (1, 6, 11, 14, 36, 149, 165)] == [2412, 2437, 2462, 2484, 5180, 5745, 5825]
+    assert channel_label(165) == "165 (5.825 GHz)" and channel_label(1) == "1 (2.412 GHz)" and channel_label("?") == "?"
+    assert {band(c) for c in CHANNELS} == {"2.4 GHz", "5 GHz"}
+    assert iw_channel(IW_INFO) == 165 and iw_channel(IW_INFO.replace("165 (5825", "6 (2437")) == 6
+    assert iw_channel("Interface wlan0\n\ttype managed\n") is None  # not tuned (down / not associated)
+
+
+def test_runner_stops_at_the_first_failed_step():
+    pytest.importorskip("PySide6.QtWidgets")
+    import time
+    from PySide6.QtCore import QCoreApplication
+    from tdoa.gui.fieldtest import Runner
+
+    app = QCoreApplication.instance() or QCoreApplication([])
+    got = []
+    r = Runner()
+    r.done.connect(lambda tag, text: got.append((tag, text)))  # queued to this thread: needs the event loop
+    r.run("t", ["sh", "-c", "echo buoy ok"], ("laptop", lambda: ["sh", "-c", "echo nope; exit 3"]),
+          ["sh", "-c", "echo never"])
+    for _ in range(100):
+        app.processEvents()
+        if got:
+            break
+        time.sleep(0.05)
+    assert got == [("t", "buoy ok\nlaptop: nope")]
 
 
 def test_fieldtest_reference_and_metrics_file(tmp_path):

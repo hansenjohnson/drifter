@@ -11,7 +11,10 @@ Distance to the buoy (and signal strength against it) is measured from the lapto
 a fix, else from a fixed reference: --ref LAT,LON, typed in, or the buoy's position at the start.
 
 Test calls and link settings are changed over ssh (tdoa-testcall, src/wfb-radio.sh), which needs
-an IP connection to the buoy: shore Wi-Fi or a hotspot both join. The radio link is one-way.
+an IP connection to the buoy: shore Wi-Fi or a hotspot both join. The radio link is one-way. The
+channel (2.4 or 5 GHz band) is changed on both ends: the buoy over ssh first, then the laptop's
+adapter (as root: sudo, or pkexec asks for the password). "Survey channels" shows how busy each
+channel is at the laptop (tdoa/stream/survey.py; the link drops out while it runs).
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import argparse
 import csv
 import json
 import queue
+import shutil
 import subprocess
 import sys
 import threading
@@ -40,6 +44,7 @@ from ..stream.rx import Player, Receiver, UnitRecorder
 from ..stream.status import GpsdWatcher
 from ..stream.testcalls import distance_m
 from ..stream.wfbstats import WfbReceiver, find_adapter
+from .surveyview import SurveyWindow
 
 REPO = Path(__file__).resolve().parents[4]
 THROTTLE_BITS = {0: "UNDER-VOLTAGE now", 1: "frequency capped now", 2: "THROTTLED now", 3: "soft temp limit now",
@@ -48,8 +53,10 @@ THROTTLE_BITS = {0: "UNDER-VOLTAGE now", 1: "frequency capped now", 2: "THROTTLE
 METRICS_FIELDS = ["time", "dt", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
                   "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
                   "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
-                  "throttled", "temp", "tx_power",
+                  "throttled", "temp", "tx_power", "channel", "rx_channel",
                   "buoy_lat", "buoy_lon", "laptop_lat", "laptop_lon", "ref_lat", "ref_lon", "distance_m"]
+# wfb channels offered in the window (wfb-radio.sh --channel accepts a few more); US, no radar detection
+CHANNELS = (1, 6, 11, 149, 153, 157, 161, 165)
 COLORS = {"ok": "#2e7d32", "warn": "#ef6c00", "bad": "#c62828", "dim": "#757575"}
 
 
@@ -64,9 +71,54 @@ def rx_block_timeout_ms(path: str = "/etc/default/drifter-wfb") -> int:
     return 6000
 
 
+def channel_mhz(ch: int) -> int:
+    """Centre frequency of a Wi-Fi channel number."""
+    return 2484 if ch == 14 else 2407 + 5 * ch if ch < 14 else 5000 + 5 * ch
+
+
+def channel_label(ch) -> str:
+    """'165 (5.825 GHz)'; anything not a channel number as it is."""
+    return f"{ch} ({channel_mhz(ch) / 1000:.3f} GHz)" if isinstance(ch, int) else str(ch)
+
+
+def band(ch: int) -> str:
+    return "2.4 GHz" if ch <= 14 else "5 GHz"
+
+
+def iw_channel(info: str) -> int | None:
+    """Channel number from `iw dev IF info` output."""
+    for line in info.splitlines():
+        w = line.split()
+        if w[:1] == ["channel"] and len(w) > 1 and w[1].isdigit():
+            return int(w[1])
+    return None
+
+
+def iface_channel(iface: str | None) -> int | None:
+    """The channel a network interface is tuned to (no root needed), None if unknown."""
+    if not iface:
+        return None
+    try:
+        r = subprocess.run([shutil.which("iw") or "/usr/sbin/iw", "dev", iface, "info"],
+                           capture_output=True, text=True, timeout=1)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return iw_channel(r.stdout)
+
+
+def as_root(argv: list[str]) -> list[str]:
+    """argv run as root: through sudo if it needs no password, else pkexec (asks for it in a window)."""
+    try:
+        if subprocess.run(["sudo", "-n", "true"], capture_output=True, timeout=5).returncode == 0:
+            return ["sudo", "-n", *argv]
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ["pkexec", *argv]
+
+
 def radio_text(r: dict) -> str:
     """One line for the buoy's reported radio settings."""
-    out = f"channel {r.get('ch', '?')}, power {r.get('power', '?')}"
+    out = f"channel {channel_label(r.get('ch', '?'))}, power {r.get('power', '?')}"
     if "fec" in r:
         k, n = r["fec"]
         out += (f"; FEC {k}/{n}, MCS {r.get('mcs', '?')}, STBC {'on' if r.get('stbc') else 'off'}, "
@@ -175,17 +227,26 @@ class Playout:
 
 
 class Runner(QObject):
-    """Runs a command in a thread and reports its output."""
+    """Runs commands one after another in a thread, stopping at the first that fails, and reports their output.
+
+    A step is an argv or (label, argv); argv may be a function returning one (called in the thread)."""
     done = Signal(str, str)  # tag, text
 
-    def run(self, tag: str, argv: list[str]) -> None:
+    def run(self, tag: str, *steps) -> None:
         def go():
-            try:
-                r = subprocess.run(argv, capture_output=True, text=True, timeout=60)
-                out = (r.stdout + r.stderr).strip() or ("ok" if r.returncode == 0 else f"failed ({r.returncode})")
-            except (OSError, subprocess.SubprocessError) as e:
-                out = f"failed: {e}"
-            self.done.emit(tag, out)
+            outs = []
+            for step in steps:
+                label, argv = step if isinstance(step, tuple) else ("", step)
+                try:
+                    r = subprocess.run(argv() if callable(argv) else argv, capture_output=True, text=True, timeout=120)
+                    ok = r.returncode == 0
+                    out = (r.stdout + r.stderr).strip() or ("ok" if ok else f"failed ({r.returncode})")
+                except (OSError, subprocess.SubprocessError) as e:
+                    ok, out = False, f"failed: {e}"
+                outs.append(f"{label}: {out}" if label else out)
+                if not ok:
+                    break
+            self.done.emit(tag, "\n".join(outs))
         threading.Thread(target=go, daemon=True).start()
 
 
@@ -222,6 +283,9 @@ class FieldTest(QMainWindow):
         self.pkt_hist: deque[tuple[float, int]] = deque(maxlen=8)  # (dt, packets) of recent ticks
         self.last_tick = time.time()
         self.link_error = ""
+        self.rx_channel = iface_channel(find_adapter())  # the laptop's adapter; re-read every few seconds
+        self.ticks = 0
+        self.survey_w: SurveyWindow | None = None
         self.runner = Runner()
         self.runner.done.connect(self._command_done)
 
@@ -332,11 +396,31 @@ class FieldTest(QMainWindow):
             self.profile.setItemData(self.profile.count() - 1, tip, Qt.ToolTipRole)
         profile_b = QPushButton("Set")
         profile_b.clicked.connect(self.set_profile)
+        self.channel = QComboBox()
+        for ch in CHANNELS:
+            self.channel.addItem(f"{band(ch)}: {channel_label(ch)}", ch)
+        if self.rx_channel in CHANNELS:
+            self.channel.setCurrentIndex(CHANNELS.index(self.rx_channel))
+        self.channel.setToolTip(
+            "Retunes both ends: the buoy over ssh first (the radio link is one-way), then this laptop's adapter "
+            "(as root: you may be asked for your password). Both are saved, so they stay on it after a reboot.\n"
+            "On 2.4 GHz, keep away from the channel of the Wi-Fi or hotspot used for ssh. Without ssh: "
+            "sudo src/wfb-radio.sh --channel N on each end.")
+        channel_b = QPushButton("Set")
+        channel_b.clicked.connect(self.set_channel)
         for col, w in enumerate((QLabel("Power"), self.power, self.power_default, apply_b)):
             pg_.addWidget(w, 0, col)
         pg_.addWidget(QLabel("Profile"), 1, 0)
         pg_.addWidget(self.profile, 1, 1, 1, 2)
         pg_.addWidget(profile_b, 1, 3)
+        pg_.addWidget(QLabel("Channel"), 2, 0)
+        pg_.addWidget(self.channel, 2, 1, 1, 2)
+        pg_.addWidget(channel_b, 2, 3)
+        survey_b = QPushButton("Survey channels…")
+        survey_b.setToolTip("How busy each Wi-Fi channel is here, at the laptop (the receiving end): hops this laptop's "
+                            "adapter over the channels for ~20 s, so the link drops out meanwhile. Needs your password.")
+        survey_b.clicked.connect(self.open_survey)
+        pg_.addWidget(survey_b, 3, 1, 1, 3)
         left.addWidget(pw)
         self.cmd_msg = QLabel()
         self.cmd_msg.setWordWrap(True)
@@ -389,6 +473,7 @@ class FieldTest(QMainWindow):
         w.setLabel("left", "dBm")
         w.setLabel("bottom", "m")
         w.showGrid(x=True, y=True, alpha=0.25)
+        w.addLegend(offset=(5, 5), labelTextSize="8pt")
         pen = lambda c, w=1.5, s=Qt.SolidLine: pg.mkPen(c, width=w, style=s)
         self.curves = {
             "rssi": self.plots["rssi"].plot(name="avg", pen=pen("#29b6f6")),
@@ -404,8 +489,11 @@ class FieldTest(QMainWindow):
             "volts": self.plots["power"].plot(name="core V", pen=pen("#ffee58")),
             "temp": self.plots["power"].plot(name="temp/50", pen=pen("#ff7043", 1)),
             "dist": self.plots["dist"].plot(name="distance", pen=pen("#8d6e63", 2)),
-            "rssi_dist": self.plots["rssi_dist"].plot(pen=None, symbol="o", symbolSize=4, symbolPen=None,
-                                                      symbolBrush=pg.mkBrush(41, 182, 246, 120)),
+            # by the band the laptop heard it on, to compare the two
+            "rssi_dist_5": self.plots["rssi_dist"].plot(name="5 GHz", pen=None, symbol="o", symbolSize=4, symbolPen=None,
+                                                        symbolBrush=pg.mkBrush(41, 182, 246, 120)),
+            "rssi_dist_24": self.plots["rssi_dist"].plot(name="2.4 GHz", pen=None, symbol="o", symbolSize=4,
+                                                         symbolPen=None, symbolBrush=pg.mkBrush(255, 167, 38, 120)),
         }
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
@@ -455,9 +543,21 @@ class FieldTest(QMainWindow):
                 self.link_error = str(e)
                 self.statusBar().showMessage(f"Radio link not started: {e}. (Packets sent to UDP port "
                                              f"{self.rx.port} by other means still show.)")
-        on = self.wfb.running
-        self.link_b.setText("Stop link" if on else "Start link")
-        self.link_state.setText(f"wfb_rx on {find_adapter()}, radio port {self.radio_port}" if on else "link stopped")
+        self.link_b.setText("Stop link" if self.wfb.running else "Start link")
+        self._show_link_state()
+
+    def surveying(self) -> bool:
+        return self.survey_w is not None and self.survey_w.runner.running
+
+    def _show_link_state(self) -> None:
+        ch = " (channel survey running)" if self.surveying() else \
+            f", channel {channel_label(self.rx_channel)}" if self.rx_channel else ""
+        self.link_state.setText(f"wfb_rx on {find_adapter()}, radio port {self.radio_port}{ch}" if self.wfb.running
+                                else "link stopped")
+
+    def _read_rx_channel(self) -> None:
+        self.rx_channel = iface_channel(find_adapter())
+        self._show_link_state()
 
     def toggle_record(self, on: bool) -> None:
         if on:
@@ -515,8 +615,25 @@ class FieldTest(QMainWindow):
         self.runner.run("profile", [str(REPO / "src" / "wfb-radio.sh"), "--profile", self.profile.currentText(),
                                     "--hosts", self.host])
 
+    def open_survey(self) -> None:
+        if self.survey_w is None:
+            self.survey_w = SurveyWindow(as_root, on_done=self._read_rx_channel)
+        self.survey_w.show()
+        self.survey_w.raise_()
+        self.survey_w.activateWindow()
+
+    def set_channel(self) -> None:
+        ch = str(self.channel.currentData())
+        script = str(REPO / "src" / "wfb-radio.sh")
+        self.cmd_msg.setText(f"channel: retuning {self.host}, then this laptop…")
+        # the buoy first: once it has moved, the laptop must follow, and the buoy is only reachable over ssh
+        self.runner.run("channel", [script, "--channel", ch, "--hosts", self.host],
+                        ("laptop", lambda: as_root([script, "--channel", ch])))
+
     def _command_done(self, tag: str, text: str) -> None:
         self.cmd_msg.setText(f"{tag}: {text}")
+        if tag == "channel":
+            self._read_rx_channel()
 
     # --- data ------------------------------------------------------------------------
 
@@ -563,7 +680,10 @@ class FieldTest(QMainWindow):
         now = time.time()
         dt, since = now - self.last_tick, self.last_tick
         self.last_tick = now
-        row = {"time": round(now, 3), "dt": round(dt, 3)}
+        self.ticks += 1
+        if self.ticks % 5 == 0:  # iw takes a few ms
+            self._read_rx_channel()
+        row = {"time": round(now, 3), "dt": round(dt, 3), "rx_channel": self.rx_channel}
 
         # radio link
         secs = self.wfb.since(since)
@@ -674,8 +794,13 @@ class FieldTest(QMainWindow):
                       "ok" if ch.get("locked") else "bad")
             radio = st.get("radio") or {}
             if radio:
-                self._set("radio", radio_text(radio), None if radio.get("mode") == "monitor" else "bad")
-                row["tx_power"] = radio.get("power")
+                ch = radio.get("ch")
+                if ch and self.rx_channel and ch != self.rx_channel and not self.surveying():
+                    self._set("radio", f"buoy on {channel_label(ch)}, laptop on {channel_label(self.rx_channel)}: "
+                                       "they can't hear each other (Channel: Set retunes both)", "bad")
+                else:
+                    self._set("radio", radio_text(radio), None if radio.get("mode") == "monitor" else "bad")
+                row.update(tx_power=radio.get("power"), channel=ch)
             else:
                 self._set("radio", "not reported (update the buoy: ./push.sh)", "dim")
             test_ = st.get("test")
@@ -709,8 +834,13 @@ class FieldTest(QMainWindow):
             self.curves[key].setData(t, col(field_) / dt, connect="finite")
         self.curves["latency"].setData(t, col("latency_ms") / 1e3, connect="finite")
         self.curves["temp"].setData(t, col("temp") / 50, connect="finite")
-        pts = [(r["distance_m"], r["rssi"]) for r in self.rows if r.get("distance_m") is not None and r.get("rssi") is not None]
-        self.curves["rssi_dist"].setData([p[0] for p in pts], [p[1] for p in pts])
+        pts = {"rssi_dist_5": [], "rssi_dist_24": []}
+        for r in self.rows:
+            if r.get("distance_m") is not None and r.get("rssi") is not None:
+                ch = r.get("rx_channel") or r.get("channel") or 165
+                pts["rssi_dist_24" if ch <= 14 else "rssi_dist_5"].append((r["distance_m"], r["rssi"]))
+        for key, p in pts.items():
+            self.curves[key].setData([x for x, _ in p], [y for _, y in p])
         losses = np.concatenate([col("raw_loss_pct"), col("stream_loss_pct")])
         top = np.nanmax(losses) if np.isfinite(losses).any() else 0
         self.plots["loss"].setYRange(0, max(5.0, 1.1 * top), padding=0)  # 0-5 % at least, never negative
@@ -720,6 +850,8 @@ class FieldTest(QMainWindow):
         self.fast.stop()
         self.slow.stop()
         self.wfb.stop()
+        if self.survey_w:
+            self.survey_w.close()  # stops a running survey, which retunes back
         if self.record.isChecked():
             self.toggle_record(False)
         if self.player:
