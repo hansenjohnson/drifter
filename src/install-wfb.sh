@@ -97,7 +97,7 @@ fi
 if [ ! -f /etc/default/drifter-wfb ]; then
     cat > /etc/default/drifter-wfb <<'EOF'
 # wfb-ng radio settings (drifter repo: src/install-wfb.sh; change with src/wfb-radio.sh).
-# Both ends must use the same channel.
+# Both ends must use the same channel (wfb-radio.sh --channel N; 1-11 for 2.4 GHz).
 WFB_CHANNEL=165          # 5825 MHz (UNII-3): no radar detection needed, allowed outdoors in the US
 WFB_TXPOWER_INDEX=20     # driver power index 1-63 (63 = max): low on the bench, within FCC limits in the field
 # Buoys only (wfb-tx.service). "robust" profile: rides through ~2 s dropouts, for up to ~2-4 s latency.
