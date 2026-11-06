@@ -10,7 +10,7 @@ FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="48"                                   # Hydrophone preamp gain, in mixer steps: -12 dB + 0.5 dB x value (0-104), so 48 = +12 dB
 PPS_GAIN="0"                                    # PPS channel preamp gain, same steps (0 = -12 dB, the minimum; only used when CHANNELS=2)
 EXT_DIRECTORY="/external/drifter/"              # Path to external storage
-TIME_LIMIT="600"                                # Maximum time to wait for a GPS fix and time sync before starting to record (seconds)
+TIME_LIMIT="300"                                # Maximum time to wait for a GPS fix, then for time sync, before starting to record (seconds each; the sync wait is skipped without a fix)
 SCRIPT_DIR="/home/admin/drifter"                # Location of deploy.sh and recorder.py
 STREAM_TAP="127.0.0.1:5700"                     # Live-streaming tap: recorder.py copies the audio here for stream_tx (empty = off)
 STARTUP_LOG="$SCRIPT_DIR/log.txt"               # Initial path to startup log file
@@ -131,6 +131,7 @@ echo ""
 START_TIME=$(uptime_s)
 
 echo "Waiting to acquire GPS fix..."
+GPS_FIX=0
 while true; do
 
     # Get the current time
@@ -145,6 +146,7 @@ while true; do
     if [[ "$GPS_MODE" == "2" || "$GPS_MODE" == "3" ]]; then
         echo "GPS fix obtained! Time to fix: $ELAPSED_TIME s"
         echo ""
+        GPS_FIX=1
         break
     fi
 
@@ -164,38 +166,44 @@ START_TIME=$(uptime_s)
 
 # Synchronized means chrony has selected PPS (#* in chronyc sources) and reports a normal leap status.
 # Recording starts regardless after TIME_LIMIT; files recorded before sync are re-timed in post-processing.
-echo "Waiting for chrony to lock to PPS..."
-while true; do
+# Skipped when there is no GPS fix: without one the GPS gives no PPS to lock to.
+if [ "$GPS_FIX" -eq 1 ]; then
+    echo "Waiting for chrony to lock to PPS..."
+    while true; do
 
-    # Get the current time
-    CURRENT_TIME=$(uptime_s)
+        # Get the current time
+        CURRENT_TIME=$(uptime_s)
 
-    # Calculate elapsed time
-    ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
+        # Calculate elapsed time
+        ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
 
-    LEAP_STATUS=$(chronyc tracking | sed -n 's/^Leap status *: *//p')
-    PPS_SELECTED=$(chronyc sources | grep -c '^#\* *PPS')
+        LEAP_STATUS=$(chronyc tracking | sed -n 's/^Leap status *: *//p')
+        PPS_SELECTED=$(chronyc sources | grep -c '^#\* *PPS')
 
-    if [ "$LEAP_STATUS" == "Normal" ] && [ "$PPS_SELECTED" -ge 1 ]; then
-        echo "Time synchronised to PPS! Time to sync: $ELAPSED_TIME s"
-        echo ""
+        if [ "$LEAP_STATUS" == "Normal" ] && [ "$PPS_SELECTED" -ge 1 ]; then
+            echo "Time synchronised to PPS! Time to sync: $ELAPSED_TIME s"
+            echo ""
 
-        # Step the clock once now so recording starts on GPS time (chrony slews after this)
-        echo "Synchronizing time with GPS..."
-        sudo chronyc makestep
-        echo ""
-        break
-    fi
+            # Step the clock once now so recording starts on GPS time (chrony slews after this)
+            echo "Synchronizing time with GPS..."
+            sudo chronyc makestep
+            echo ""
+            break
+        fi
 
-    if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
-        echo "Time limit exceeded :( Starting to record without PPS time sync..."
-        echo ""
-        break
-    fi
+        if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
+            echo "Time limit exceeded :( Starting to record without PPS time sync..."
+            echo ""
+            break
+        fi
 
-    echo "No PPS time sync yet (leap status: $LEAP_STATUS), waiting..."
-    sleep 3
-done
+        echo "No PPS time sync yet (leap status: $LEAP_STATUS), waiting..."
+        sleep 3
+    done
+else
+    echo "No GPS fix, so no PPS to lock to: not waiting for time sync. Starting to record without it..."
+    echo ""
+fi
 
 echo "Chrony time sources:"
 chronyc sources
