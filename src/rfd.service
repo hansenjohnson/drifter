@@ -1,0 +1,20 @@
+[Unit]
+Description=Drifter 900 MHz radio bridge (RFD900x modem; tdoa.stream.rfd)
+After=network.target
+
+[Service]
+# push.sh copies python/src/tdoa/stream to /home/admin/drifter/py. stream_tx sends this unit's audio
+# to 127.0.0.1:5610 (STREAM_ARGS in stream.env); RFD_ARGS in rfd.env adds bridge options (e.g. --baud)
+Environment=PYTHONPATH=/home/admin/drifter/py
+Environment=RFD_ARGS=
+EnvironmentFile=-/home/admin/drifter/rfd.env
+ExecStart=/usr/bin/python3 -m tdoa.stream.rfd bridge --device /dev/rfd900 --listen 127.0.0.1:5610 --status-file /run/drifter/rfd.json $RFD_ARGS
+RuntimeDirectory=drifter
+# also brings the link back if the modem is unplugged and replugged
+Restart=always
+RestartSec=5
+Nice=-5
+User=admin
+
+[Install]
+WantedBy=multi-user.target

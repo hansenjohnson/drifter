@@ -124,6 +124,22 @@ def wfb_link_settings() -> dict:
         return {}
 
 
+RFD_STATUS_FILE = "/run/drifter/rfd.json"
+
+
+def rfd_link(path: str = RFD_STATUS_FILE, max_age: float = 10.0) -> dict | None:
+    """The 900 MHz bridge's latest numbers (tdoa.stream.rfd bridge --status-file), if it is running:
+    its modem's signal and noise at both ends, how full the modem's buffer is, and datagrams it dropped."""
+    try:
+        if time.time() - os.path.getmtime(path) > max_age:
+            return None
+        with open(path) as f:
+            d = json.load(f)
+    except (OSError, ValueError):
+        return None
+    return d if isinstance(d, dict) else None
+
+
 def uptime_s() -> float | None:
     try:
         with open("/proc/uptime") as f:
@@ -201,7 +217,7 @@ def snapshot(gpsd: GpsdWatcher | None, data_dir: str, version_file: str) -> dict
     for key, value in (("ver", code_version(version_file)), ("up", uptime_s()),
                        ("gps", gpsd.summary() if gpsd else None), ("chrony", chrony()),
                        ("pi", pi_health() or None), ("disk_gb", disk_free_gb(data_dir)),
-                       ("radio", wfb_radio())):
+                       ("radio", wfb_radio()), ("rfd", rfd_link())):
         if value is not None:
             out[key] = value
     return out

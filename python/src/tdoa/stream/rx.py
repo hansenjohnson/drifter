@@ -18,6 +18,7 @@ import json
 import os
 import queue
 import shlex
+import shutil
 import socket
 import subprocess
 import sys
@@ -151,7 +152,7 @@ class UnitStream:
         return out
 
     def _block(self, p: P.AudioPacket, arrival: float) -> Block:
-        x = np.frombuffer(p.payload, dtype="<i2").astype(np.float32) / 32768.0
+        x = p.samples()
         self.last = p
         self.next_index = p.sample_index + x.size
         return Block(self.unit, p.session, p.sample_index, p.t_first, p.fs, x, True, p.timing,
@@ -296,8 +297,14 @@ class UnitRecorder:
             self.wav = self.timing = None
 
 
+# PipeWire's own player where there is one: without pipewire-alsa, aplay's default device is the sound
+# card itself, which PipeWire already holds ("Device or resource busy")
+DEFAULT_PLAY_CMD = ("pw-play --rate {rate} --channels 1 --format s16 -" if shutil.which("pw-play")
+                    else "aplay -q -t raw -f S16_LE -c 1 -r {rate}")
+
+
 class Player:
-    """Pipes one unit's samples to an external player (default aplay; PipeWire handles it).
+    """Pipes one unit's samples to an external player (DEFAULT_PLAY_CMD: pw-play, else aplay).
 
     Never blocks the caller: the player plays in real time, so audio that arrives in a burst after a
     dropout (while it was playing silence) would otherwise pile up in the pipe until every write waits
@@ -365,7 +372,7 @@ def main(argv: list[str] | None = None) -> int:
                          "repairs of up to ~4 s blocks (audio after a gap waits for it)")
     ap.add_argument("--out", metavar="DIR", help="save audio, timing, stats.csv and status.jsonl here")
     ap.add_argument("--play", metavar="UNIT", help="listen to this unit")
-    ap.add_argument("--play-cmd", default="aplay -q -t raw -f S16_LE -c 1 -r {rate}")
+    ap.add_argument("--play-cmd", default=DEFAULT_PLAY_CMD, help="{rate} is the stream's sample rate (default: %(default)s)")
     ap.add_argument("--interval", type=float, default=1.0, help="table/stats period (s)")
     ap.add_argument("--duration", type=float, help="stop after this many seconds")
     a = ap.parse_args(argv)

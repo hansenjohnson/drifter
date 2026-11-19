@@ -106,8 +106,9 @@ START_DAEMON="true"
 # Other options you want to pass to gpsd
 GPSD_OPTIONS="-n"
 
-# Automatically hot add/remove USB GPS devices via gpsdctl
-USBAUTO="true"
+# Automatically hot add/remove USB GPS devices via gpsdctl. Off: the GPS is on the serial port, and
+# the hotplug would grab (and write to) USB serial devices such as the RFD900x modem's FTDI cable
+USBAUTO="false"
 EOF
 then
     GPSD_CHANGED=1

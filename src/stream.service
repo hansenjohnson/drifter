@@ -3,11 +3,13 @@ Description=Drifter live audio and status streaming (tdoa.stream.tx)
 After=deploy.service gpsd.service chrony.service
 
 [Service]
-# push.sh copies python/src/tdoa/stream to /home/admin/drifter/py; set STREAM_DEST in stream.env
+# push.sh copies python/src/tdoa/stream to /home/admin/drifter/py; set STREAM_DEST in stream.env, and
+# STREAM_ARGS for more (push.sh --rfd: --dest 127.0.0.1:5610@4410,adpcm5,160ms, the 900 MHz bridge)
 Environment=PYTHONPATH=/home/admin/drifter/py
 Environment=STREAM_DEST=127.0.0.1:5600
+Environment=STREAM_ARGS=
 EnvironmentFile=-/home/admin/drifter/stream.env
-ExecStart=/usr/bin/python3 -m tdoa.stream.tx --dest ${STREAM_DEST}
+ExecStart=/usr/bin/python3 -m tdoa.stream.tx --dest ${STREAM_DEST} $STREAM_ARGS
 Restart=always
 RestartSec=10
 # recording comes first
