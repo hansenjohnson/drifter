@@ -131,6 +131,12 @@ sudo ./net-backup.sh
 if [ -x /usr/local/bin/wfb_tx ] && sudo test -f /etc/drifter-wfb/drone.key; then
     sudo systemctl enable --quiet wfb-tx.service stream.service
     echo "wfb-ng radio installed: wfb-tx and stream enabled"
+    # the stream goes to wfb_tx: a destination left from streaming over ordinary Wi-Fi would bypass the radio
+    if ! grep -qx 'STREAM_DEST=127.0.0.1:5600' stream.env; then
+        echo "stream.env: \$(grep ^STREAM_DEST stream.env || echo 'no STREAM_DEST') -> STREAM_DEST=127.0.0.1:5600 (wfb_tx)"
+        sed -i '/^STREAM_DEST=/d' stream.env
+        echo "STREAM_DEST=127.0.0.1:5600" >> stream.env
+    fi
 fi
 # flush to the SD card now: a power cut soon after a push otherwise leaves empty files,
 # and an empty deploy.service counts as masked, so recording would not start on boot

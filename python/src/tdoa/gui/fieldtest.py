@@ -1,20 +1,26 @@
 """Field test of the buoy -> boat radio link: live spectrogram, link diagnostics and buoy health.
 
-    uv run --extra gui tdoa-fieldtest                 # drifter3 on radio port 3
+    uv run --extra gui tdoa-fieldtest                          # drifter3 on radio port 3
     uv run --extra gui tdoa-fieldtest --host drifter2 --port 2
+    uv run --extra gui tdoa-fieldtest --host drifter2,drifter3  # both at once
 
-Starts wfb_rx itself (src/install-wfb.sh --boat must have been run) and receives the stream with
-tdoa.stream.rx. Shows signal strength, SNR, on-air and residual packet loss, error correction,
-latency, the buoy's core voltage / throttling / temperature, GPS and PPS lock, and its radio
-settings, each second; Record saves a per-second CSV of all of it plus the audio and status.
-Distance to the buoy (and signal strength against it) is measured from the laptop's GPS if gpsd has
-a fix, else from a fixed reference: --ref LAT,LON, typed in, or the buoy's position at the start.
+Starts wfb_rx itself, one per buoy on its radio port (its unit number), all on the laptop's one adapter
+(src/install-wfb.sh --boat must have been run), and receives the streams with tdoa.stream.rx. Shows,
+for each buoy, signal strength, SNR, on-air and residual packet loss, error correction, latency, the
+buoy's core voltage / throttling / temperature, GPS and PPS lock, and its radio settings, each second:
+a column of readouts and a spectrogram per buoy, and a curve per buoy in each plot (one colour per
+buoy). Record saves a per-second CSV of all of it (a row per buoy, with its unit) plus each buoy's
+audio and the status packets. Distance to each buoy (and signal strength against it) is measured
+from the laptop's GPS if gpsd has a fix, else from a fixed reference: --ref LAT,LON, typed in, or a
+buoy's position at the start.
 
 Test calls and link settings are changed over ssh (tdoa-testcall, src/wfb-radio.sh), which needs
-an IP connection to the buoy: shore Wi-Fi or a hotspot both join. The radio link is one-way. The
-channel (2.4 or 5 GHz band) is changed on both ends: the buoy over ssh first, then the laptop's
-adapter (as root: sudo, or pkexec asks for the password). "Survey channels" shows how busy each
-channel is at the laptop (tdoa/stream/survey.py; the link drops out while it runs).
+an IP connection to the buoys: shore Wi-Fi or a hotspot both join. They go to all buoys or one
+("Send test calls and settings to"); test calls sent to all start at the same GPS time on each. The
+radio link is one-way. The channel (2.4 or 5 GHz band) is changed on every buoy and the laptop: the
+buoys over ssh first, then the laptop's adapter (as root: sudo, or pkexec asks for the password);
+all buoys must share the laptop's channel. "Survey channels" shows how busy each channel is at the
+laptop (tdoa/stream/survey.py; the link drops out while it runs).
 """
 
 from __future__ import annotations
@@ -29,13 +35,13 @@ import sys
 import threading
 import time
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QObject, QRectF, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog,
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton,
                                QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
@@ -50,7 +56,7 @@ REPO = Path(__file__).resolve().parents[4]
 THROTTLE_BITS = {0: "UNDER-VOLTAGE now", 1: "frequency capped now", 2: "THROTTLED now", 3: "soft temp limit now",
                  16: "under-voltage since boot", 17: "freq capped since boot", 18: "throttled since boot",
                  19: "soft temp limit since boot"}
-METRICS_FIELDS = ["time", "dt", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
+METRICS_FIELDS = ["time", "unit", "dt", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
                   "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
                   "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
                   "throttled", "temp", "tx_power", "channel", "rx_channel",
@@ -260,29 +266,64 @@ def series_plot(title: str, units: str) -> pg.PlotWidget:
     return w
 
 
-class FieldTest(QMainWindow):
-    def __init__(self, host: str, radio_port: int, unit: str, udp_port: int, key: str, ref: str = ""):
-        super().__init__()
-        self.setWindowTitle(f"Drifter field test: {host} (radio port {radio_port})")
-        self.host, self.radio_port, self.unit, self.key = host, radio_port, unit, key
-        # wait up to 6 s for a missing packet (wfb-ng repairs ~4 s FEC blocks); in-order packets pass at once
-        self.rx = Receiver(udp_port, "127.0.0.1", latency_s=6.0)
-        self.rx.start()
-        self.wfb = WfbReceiver(key, radio_port, dest_port=udp_port, block_timeout_ms=rx_block_timeout_ms())
-        self.laptop_gps = GpsdWatcher()  # only if the laptop runs gpsd with a GPS
-        self.laptop_gps.start()
+def parse_buoys(hosts: list[str] | None, port: int | None = None, unit: str | None = None) -> list[tuple[str, str, int]]:
+    """[(host, unit, radio port)] from --host values (repeatable or comma-separated; default drifter3).
+    The unit is the number in the host name (drifter2 -> 2) and the radio port the unit, as wfb-tx.sh
+    picks it; --port and --unit override them for a single buoy."""
+    names = [h.strip() for v in (hosts or ["drifter3"]) for h in v.split(",") if h.strip()]
+    if len(set(names)) != len(names):
+        raise ValueError("a buoy is listed twice")
+    if len(names) > 1 and (port is not None or unit):
+        raise ValueError("--port and --unit are for a single buoy")
+    out = []
+    for h in names:
+        u = unit or (h[len("drifter"):].lstrip("-_") if h.startswith("drifter") else h)
+        p = port if port is not None else (int(u) if u.isdigit() else 0)
+        out.append((h, u, p))
+    if len({u for _, u, _ in out}) != len(out) or len({p for _, _, p in out}) != len(out):
+        raise ValueError("each buoy needs its own unit and radio port")
+    return out
+
+
+BUOY_COLORS = ("#29b6f6", "#ec407a", "#9ccc65", "#ffa726")  # one per buoy in the plots (cycled)
+
+
+class Buoy:
+    """One buoy's link (its own wfb_rx on its radio port) and what the window keeps for it."""
+
+    def __init__(self, host: str, unit: str, port: int, key: str, udp_port: int, colour: str):
+        self.host, self.unit, self.port, self.colour = host, unit, port, colour
+        self.wfb = WfbReceiver(key, port, dest_port=udp_port, block_timeout_ms=rx_block_timeout_ms())
         self.waterfall = Waterfall()
         self.playout = Playout()
-        self.player: Player | None = None
         self.recorder: UnitRecorder | None = None
-        self.metrics_f = self.metrics_w = self.status_f = None
-        self.rows: deque[dict] = deque(maxlen=3600)
         self.prev_stats = None
         self.packet_s: float | None = None  # audio per packet (stream_tx --frame-ms), from the stream
-        self.buoy_pos: tuple[float, float] | None = None
+        self.pos: tuple[float, float] | None = None
         self.pkt_hist: deque[tuple[float, int]] = deque(maxlen=8)  # (dt, packets) of recent ticks
-        self.last_tick = time.time()
         self.link_error = ""
+
+
+class FieldTest(QMainWindow):
+    def __init__(self, buoys: list[tuple[str, str, int]], udp_port: int, key: str, ref: str = ""):
+        super().__init__()
+        self.buoys = [Buoy(h, u, p, key, udp_port, BUOY_COLORS[i % len(BUOY_COLORS)])
+                      for i, (h, u, p) in enumerate(buoys)]
+        self.by_unit = {b.unit: b for b in self.buoys}
+        self.multi = len(self.buoys) > 1
+        self.setWindowTitle("Drifter field test: " + ", ".join(f"{b.host} (radio port {b.port})" for b in self.buoys))
+        self.key = key
+        # one receiver for all buoys (each wfb_rx forwards here; packets carry their unit). It waits up
+        # to 6 s for a missing packet (wfb-ng repairs ~4 s FEC blocks); in-order packets pass at once
+        self.rx = Receiver(udp_port, "127.0.0.1", latency_s=6.0)
+        self.rx.start()
+        self.laptop_gps = GpsdWatcher()  # only if the laptop runs gpsd with a GPS
+        self.laptop_gps.start()
+        self.player: Player | None = None
+        self.source = self.buoys[0]   # whose audio Listen plays
+        self.metrics_f = self.metrics_w = self.status_f = None
+        self.rows: deque[dict] = deque(maxlen=3600 * len(self.buoys))  # one per buoy per second
+        self.last_tick = time.time()
         self.rx_channel = iface_channel(find_adapter())  # the laptop's adapter; re-read every few seconds
         self.ticks = 0
         self.survey_w: SurveyWindow | None = None
@@ -294,37 +335,51 @@ class FieldTest(QMainWindow):
         self.link_b.clicked.connect(self.toggle_link)
         self.link_state = QLabel()
         self.record = QCheckBox("Record")
-        self.record.setToolTip("Save per-second metrics (CSV), the received audio and the status packets")
+        self.record.setToolTip("Save per-second metrics (CSV, a row per buoy), the received audio and the status packets")
         self.record.toggled.connect(self.toggle_record)
         self.out_dir = QLineEdit(str(Path.home() / "Documents" / f"{datetime.now():%Y-%m-%d}-fieldtest"))
         browse = QPushButton("…")
         browse.clicked.connect(lambda: self.out_dir.setText(QFileDialog.getExistingDirectory(self, "Save to") or self.out_dir.text()))
         self.listen = QCheckBox("Listen")
         self.listen.toggled.connect(self.toggle_listen)
+        self.source_box = QComboBox()
+        for b in self.buoys:
+            self.source_box.addItem(b.host, b.unit)
+        self.source_box.setToolTip("Which buoy Listen plays")
+        self.source_box.currentIndexChanged.connect(lambda _: self.set_source(self.source_box.currentData()))
         self.window_s = QComboBox()
         for label, s in (("2 min", 120), ("5 min", 300), ("15 min", 900), ("60 min", 3600)):
             self.window_s.addItem(label, s)
         self.window_s.setCurrentIndex(1)
         top = QHBoxLayout()
         for w in (self.link_b, self.link_state, QLabel("   "), self.record, self.out_dir, browse, self.listen,
-                  QLabel("Plots:"), self.window_s):
+                  *((self.source_box,) if self.multi else ()), QLabel("Plots:"), self.window_s):
             top.addWidget(w)
-        top.setStretch(4, 1)  # the save folder takes the spare width
+        top.setStretch(top.indexOf(self.out_dir), 1)  # the save folder takes the spare width
 
-        # --- left: readouts and controls
-        self.labels: dict[str, QLabel] = {}
+        # --- left: readouts (a column per buoy) and controls
+        self.labels: dict[tuple[str, str], QLabel] = {}
 
         def box(title: str, keys: list[tuple[str, str]]) -> QGroupBox:
             g = QGroupBox(title)
-            f = QFormLayout(g)
-            f.setVerticalSpacing(1)
-            f.setContentsMargins(6, 4, 6, 4)
-            for k, label in keys:
-                lab = QLabel("-")
-                lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
-                lab.setWordWrap(True)
-                self.labels[k] = lab
-                f.addRow(label, lab)
+            grid = QGridLayout(g)
+            grid.setVerticalSpacing(1)
+            grid.setContentsMargins(6, 4, 6, 4)
+            row0 = 0
+            if self.multi:
+                for c, b in enumerate(self.buoys, 1):
+                    grid.addWidget(QLabel(f"<b style='color:{b.colour}'>{b.host}</b>"), 0, c)
+                row0 = 1
+            for i, (k, label) in enumerate(keys, row0):
+                grid.addWidget(QLabel(label), i, 0, Qt.AlignTop)
+                for c, b in enumerate(self.buoys, 1):
+                    lab = QLabel("-")
+                    lab.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                    lab.setWordWrap(True)
+                    self.labels[(b.unit, k)] = lab
+                    grid.addWidget(lab, i, c, Qt.AlignTop)
+            for c in range(1, len(self.buoys) + 1):
+                grid.setColumnStretch(c, 1)
             return g
 
         left = QVBoxLayout()
@@ -341,15 +396,32 @@ class FieldTest(QMainWindow):
         self.ref = QLineEdit(ref)
         self.ref.setPlaceholderText("lat, lon (blank: the laptop's GPS)")
         self.ref.setToolTip("Where distance is measured from when the laptop has no GPS fix")
-        here = QPushButton("Buoy is here")
-        here.setToolTip("Use the buoy's current position as the reference (start the range test next to it)")
-        here.clicked.connect(lambda: self.buoy_pos and self.ref.setText(f"{self.buoy_pos[0]:.6f}, {self.buoy_pos[1]:.6f}"))
         rl = QHBoxLayout()
         rl.setContentsMargins(0, 0, 0, 0)
+        rl.addWidget(QLabel("Reference"))
         rl.addWidget(self.ref, 1)
-        rl.addWidget(here)
-        gps_box.layout().addRow("Reference", rl)
+        for b in self.buoys:
+            here = QPushButton(f"{b.host} is here" if self.multi else "Buoy is here")
+            here.setToolTip("Use this buoy's current position as the reference (start the range test next to it)")
+            here.clicked.connect(lambda _=False, b=b: b.pos and self.ref.setText(f"{b.pos[0]:.6f}, {b.pos[1]:.6f}"))
+            rl.addWidget(here)
+        gl = gps_box.layout()
+        gl.addLayout(rl, gl.rowCount(), 0, 1, len(self.buoys) + 1)
         left.addWidget(gps_box)
+
+        # which buoys the test call, power and profile go to (the channel always goes to all of them)
+        self.target = QComboBox()
+        if self.multi:
+            self.target.addItem("all buoys", ",".join(b.host for b in self.buoys))
+        for b in self.buoys:
+            self.target.addItem(b.host, b.host)
+        self.target.setToolTip("Where Test calls, Power and Profile are sent. Test calls sent to all buoys start at "
+                               "the same GPS time on each.")
+        if self.multi:
+            tl = QHBoxLayout()
+            tl.addWidget(QLabel("Send test calls and settings to"))
+            tl.addWidget(self.target, 1)
+            left.addLayout(tl)
 
         tc = QGroupBox("Test calls (over ssh)")
         tg = QGridLayout(tc)
@@ -402,8 +474,9 @@ class FieldTest(QMainWindow):
         if self.rx_channel in CHANNELS:
             self.channel.setCurrentIndex(CHANNELS.index(self.rx_channel))
         self.channel.setToolTip(
-            "Retunes both ends: the buoy over ssh first (the radio link is one-way), then this laptop's adapter "
-            "(as root: you may be asked for your password). Both are saved, so they stay on it after a reboot.\n"
+            "Retunes every buoy and this laptop: the buoys over ssh first (the radio link is one-way), then this "
+            "laptop's adapter (as root: you may be asked for your password). All buoys share the laptop's one "
+            "adapter, so they must all be on the same channel. Saved, so they stay on it after a reboot.\n"
             "On 2.4 GHz, keep away from the channel of the Wi-Fi or hotspot used for ssh. Without ssh: "
             "sudo src/wfb-radio.sh --channel N on each end.")
         channel_b = QPushButton("Set")
@@ -435,10 +508,11 @@ class FieldTest(QMainWindow):
         left_w.setWidgetResizable(True)
         left_w.setFrameShape(QScrollArea.NoFrame)
         left_w.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        left_w.setMinimumWidth(400)
-        left_w.setMaximumWidth(460)
+        extra = 230 * (len(self.buoys) - 1)  # a readout column per buoy
+        left_w.setMinimumWidth(400 + extra)
+        left_w.setMaximumWidth(460 + extra)
 
-        # --- right: spectrogram and plots
+        # --- right: a spectrogram per buoy, and plots
         self.fmax = QComboBox()
         for f in (250, 500, 1000, 2000, 4000):
             self.fmax.addItem(f"{f} Hz", f)
@@ -448,20 +522,31 @@ class FieldTest(QMainWindow):
         self.smooth.setToolTip("Show and play the audio this long after it was captured, so it scrolls smoothly: the "
                                "robust link delivers it in ~2 s bursts. 0 = as it arrives; ~4.5 s also hides the pause while "
                                "a block is repaired. Recording is not delayed.")
-        self.smooth.valueChanged.connect(lambda v: setattr(self.playout, "delay", v))
+        self.smooth.valueChanged.connect(lambda v: [setattr(b.playout, "delay", v) for b in self.buoys])
         sbar = QHBoxLayout()
         for w in (QLabel("<b>Spectrogram</b> (last 30 s; black = dropped audio)"), QLabel("Max freq"), self.fmax,
                   QLabel("Smoothing"), self.smooth,
                   QLabel("Contrast"), self.contrast):
             sbar.addWidget(w)
         sbar.addStretch()
-        self.spec = pg.PlotWidget()
-        self.spec.setLabel("left", "Hz")
-        self.spec.setLabel("bottom", "seconds ago (plus the smoothing delay)")
-        self.spec.setMouseEnabled(x=False, y=False)
-        self.img = pg.ImageItem(axisOrder="row-major")
-        self.img.setColorMap(pg.colormap.get("magma"))
-        self.spec.addItem(self.img)
+        self.specs: dict[str, pg.PlotWidget] = {}
+        self.imgs: dict[str, pg.ImageItem] = {}
+        specs_row = QHBoxLayout()
+        specs_row.setContentsMargins(0, 0, 0, 0)
+        for b in self.buoys:
+            sp = self.specs[b.unit] = pg.PlotWidget()
+            if self.multi:
+                sp.setTitle(f"<span style='color:{b.colour}'>{b.host}</span>", size="9pt")
+            sp.setLabel("left", "Hz")
+            sp.setLabel("bottom", "seconds ago (plus the smoothing delay)")
+            sp.setMouseEnabled(x=False, y=False)
+            sp.setMinimumHeight(220)
+            img = self.imgs[b.unit] = pg.ImageItem(axisOrder="row-major")
+            img.setColorMap(pg.colormap.get("magma"))
+            sp.addItem(img)
+            specs_row.addWidget(sp)
+        specs_w = QWidget()
+        specs_w.setLayout(specs_row)
 
         self.plots = {k: series_plot(t, u) for k, t, u in (
             ("rssi", "Signal strength", "dBm"), ("snr", "SNR", "dB"), ("loss", "Packet loss", "%"),
@@ -474,27 +559,33 @@ class FieldTest(QMainWindow):
         w.setLabel("bottom", "m")
         w.showGrid(x=True, y=True, alpha=0.25)
         w.addLegend(offset=(5, 5), labelTextSize="8pt")
-        pen = lambda c, w=1.5, s=Qt.SolidLine: pg.mkPen(c, width=w, style=s)
-        self.curves = {
-            "rssi": self.plots["rssi"].plot(name="avg", pen=pen("#29b6f6")),
-            "rssi_min": self.plots["rssi"].plot(name="min", pen=pen("#29b6f6", 1, Qt.DotLine)),
-            "snr": self.plots["snr"].plot(name="avg", pen=pen("#66bb6a")),
-            "snr_min": self.plots["snr"].plot(name="min", pen=pen("#66bb6a", 1, Qt.DotLine)),
-            "raw_loss": self.plots["loss"].plot(name="on air", pen=pen("#ffa726")),
-            "stream_loss": self.plots["loss"].plot(name="after FEC", pen=pen("#ef5350", 2)),
-            "fec": self.plots["fec"].plot(name="recovered", pen=pen("#ab47bc")),
-            "lostfec": self.plots["fec"].plot(name="lost", pen=pen("#ef5350")),
-            "pps": self.plots["pkts"].plot(name="packets/s", pen=pen("#26a69a")),
-            "latency": self.plots["pkts"].plot(name="latency s", pen=pen("#bdbdbd", 1)),
-            "volts": self.plots["power"].plot(name="core V", pen=pen("#ffee58")),
-            "temp": self.plots["power"].plot(name="temp/50", pen=pen("#ff7043", 1)),
-            "dist": self.plots["dist"].plot(name="distance", pen=pen("#8d6e63", 2)),
-            # by the band the laptop heard it on, to compare the two
-            "rssi_dist_5": self.plots["rssi_dist"].plot(name="5 GHz", pen=None, symbol="o", symbolSize=4, symbolPen=None,
-                                                        symbolBrush=pg.mkBrush(41, 182, 246, 120)),
-            "rssi_dist_24": self.plots["rssi_dist"].plot(name="2.4 GHz", pen=None, symbol="o", symbolSize=4,
-                                                         symbolPen=None, symbolBrush=pg.mkBrush(255, 167, 38, 120)),
-        }
+        # one buoy: a colour per curve; several: a colour per buoy, the line style telling its curves apart
+        curves = (("rssi", "rssi", "avg", "#29b6f6", 1.5, Qt.SolidLine),
+                  ("rssi_min", "rssi", "min", "#29b6f6", 1, Qt.DotLine),
+                  ("snr", "snr", "avg", "#66bb6a", 1.5, Qt.SolidLine),
+                  ("snr_min", "snr", "min", "#66bb6a", 1, Qt.DotLine),
+                  ("raw_loss", "loss", "on air", "#ffa726", 1, Qt.DashLine),
+                  ("stream_loss", "loss", "after FEC", "#ef5350", 2, Qt.SolidLine),
+                  ("fec", "fec", "recovered", "#ab47bc", 1.5, Qt.SolidLine),
+                  ("lostfec", "fec", "lost", "#ef5350", 1.5, Qt.DashLine),
+                  ("pps", "pkts", "packets/s", "#26a69a", 1.5, Qt.SolidLine),
+                  ("latency", "pkts", "latency s", "#bdbdbd", 1, Qt.DotLine),
+                  ("volts", "power", "core V", "#ffee58", 1.5, Qt.SolidLine),
+                  ("temp", "power", "temp/50", "#ff7043", 1, Qt.DashLine),
+                  ("dist", "dist", "distance", "#8d6e63", 2, Qt.SolidLine))
+        self.curves: dict[tuple[str, str], pg.PlotDataItem] = {}
+        for b in self.buoys:
+            for key, plot, name, colour, width, style in curves:
+                self.curves[(b.unit, key)] = self.plots[plot].plot(
+                    name=f"{b.host} {name}" if self.multi else name,
+                    pen=pg.mkPen(b.colour if self.multi else colour, width=width, style=style))
+            # by the band the laptop heard it on, to compare the two: 5 GHz dots, 2.4 GHz triangles
+            for key, sym, name, colour in (("rssi_dist_5", "o", "5 GHz", "#29b6f6"), ("rssi_dist_24", "t", "2.4 GHz", "#ffa726")):
+                c = pg.mkColor(b.colour if self.multi else colour)
+                c.setAlpha(130)
+                self.curves[(b.unit, key)] = self.plots["rssi_dist"].plot(
+                    name=f"{b.host} {name}" if self.multi else name, pen=None, symbol=sym, symbolSize=5,
+                    symbolPen=None, symbolBrush=pg.mkBrush(c))
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         for i, k in enumerate(self.plots):
@@ -504,8 +595,7 @@ class FieldTest(QMainWindow):
                 self.plots[k].setXLink(self.plots["rssi"])
         right = QVBoxLayout()
         right.addLayout(sbar)
-        self.spec.setMinimumHeight(220)
-        right.addWidget(self.spec, 3)
+        right.addWidget(specs_w, 3)
         gw = QWidget()
         gw.setLayout(grid)
         right.addWidget(gw, 4)
@@ -515,7 +605,7 @@ class FieldTest(QMainWindow):
         split = QSplitter(Qt.Horizontal)
         split.addWidget(left_w)
         split.addWidget(right_w)
-        split.setSizes([400, 1400])
+        split.setSizes([400 + extra, 1400 - extra])
         central = QWidget()
         cl = QVBoxLayout(central)
         cl.addLayout(top)
@@ -532,28 +622,38 @@ class FieldTest(QMainWindow):
 
     # --- link, recording, listening ------------------------------------------------
 
+    def links_running(self) -> bool:
+        return any(b.wfb.running for b in self.buoys)
+
     def toggle_link(self) -> None:
-        if self.wfb.running:
-            self.wfb.stop()
+        """Start a wfb_rx per buoy (all on the laptop's one adapter), or stop them if any is running."""
+        if self.links_running():
+            for b in self.buoys:
+                b.wfb.stop()
         else:
-            try:
-                self.wfb.start()
-                self.link_error = ""
-            except RuntimeError as e:
-                self.link_error = str(e)
-                self.statusBar().showMessage(f"Radio link not started: {e}. (Packets sent to UDP port "
+            msgs = []
+            for b in self.buoys:
+                try:
+                    b.wfb.start()
+                    b.link_error = ""
+                except RuntimeError as e:
+                    b.link_error = str(e)
+                    msgs.append(f"{b.host}: {e}")
+            if msgs:
+                self.statusBar().showMessage(f"Radio link not started: {'; '.join(msgs)}. (Packets sent to UDP port "
                                              f"{self.rx.port} by other means still show.)")
-        self.link_b.setText("Stop link" if self.wfb.running else "Start link")
+        self.link_b.setText("Stop link" if self.links_running() else "Start link")
         self._show_link_state()
 
     def surveying(self) -> bool:
         return self.survey_w is not None and self.survey_w.runner.running
 
     def _show_link_state(self) -> None:
+        ports = [str(b.port) for b in self.buoys if b.wfb.running]
         ch = " (channel survey running)" if self.surveying() else \
             f", channel {channel_label(self.rx_channel)}" if self.rx_channel else ""
-        self.link_state.setText(f"wfb_rx on {find_adapter()}, radio port {self.radio_port}{ch}" if self.wfb.running
-                                else "link stopped")
+        self.link_state.setText(f"wfb_rx on {find_adapter()}, radio port{'s' if len(ports) > 1 else ''} "
+                                f"{', '.join(ports)}{ch}" if ports else "link stopped")
 
     def _read_rx_channel(self) -> None:
         self.rx_channel = iface_channel(find_adapter())
@@ -563,7 +663,8 @@ class FieldTest(QMainWindow):
         if on:
             d = Path(self.out_dir.text())
             d.mkdir(parents=True, exist_ok=True)
-            self.recorder = UnitRecorder(str(d), self.unit)
+            for b in self.buoys:
+                b.recorder = UnitRecorder(str(d), b.unit)  # d/unit<U>/
             path = metrics_path(d)
             new = not path.exists()
             self.metrics_f = open(path, "a", newline="")
@@ -575,9 +676,11 @@ class FieldTest(QMainWindow):
             for f in (self.metrics_f, self.status_f):
                 if f:
                     f.close()
-            if self.recorder:
-                self.recorder.close()
-            self.recorder = self.metrics_f = self.metrics_w = self.status_f = None
+            for b in self.buoys:
+                if b.recorder:
+                    b.recorder.close()
+                b.recorder = None
+            self.metrics_f = self.metrics_w = self.status_f = None
             self.statusBar().showMessage("Recording stopped")
 
     def toggle_listen(self, on: bool) -> None:
@@ -585,7 +688,21 @@ class FieldTest(QMainWindow):
             self.player.close()
             self.player = None
 
+    def set_source(self, unit: str | None) -> None:
+        """Listen to another buoy (the player restarts on its stream)."""
+        b = self.by_unit.get(unit)
+        if b is None or b is self.source:
+            return
+        self.source = b
+        if self.player:
+            self.player.close()
+            self.player = None
+
     # --- commands over ssh ----------------------------------------------------------
+
+    def targets(self) -> str:
+        """The buoys the test call, power and profile controls go to (comma-separated hosts)."""
+        return self.target.currentData()
 
     def _kind_changed(self, kind: str) -> None:
         d, f0, _ = testcalls.DEFAULTS[kind]
@@ -602,18 +719,18 @@ class FieldTest(QMainWindow):
         self._testcall(args)
 
     def _testcall(self, args: list[str]) -> None:
-        self.cmd_msg.setText("test call: sending…")
-        self.runner.run("test call", [sys.executable, "-m", "tdoa.stream.testcalls", *args, "--hosts", self.host])
+        self.cmd_msg.setText(f"test call: sending to {self.targets()}…")
+        self.runner.run("test call", [sys.executable, "-m", "tdoa.stream.testcalls", *args, "--hosts", self.targets()])
 
     def set_power(self) -> None:
         value = "default" if self.power_default.isChecked() else str(self.power.value())
-        self.cmd_msg.setText("power: sending…")
-        self.runner.run("power", [str(REPO / "src" / "wfb-radio.sh"), "--power", value, "--hosts", self.host])
+        self.cmd_msg.setText(f"power: sending to {self.targets()}…")
+        self.runner.run("power", [str(REPO / "src" / "wfb-radio.sh"), "--power", value, "--hosts", self.targets()])
 
     def set_profile(self) -> None:
-        self.cmd_msg.setText("profile: sending…")
+        self.cmd_msg.setText(f"profile: sending to {self.targets()}…")
         self.runner.run("profile", [str(REPO / "src" / "wfb-radio.sh"), "--profile", self.profile.currentText(),
-                                    "--hosts", self.host])
+                                    "--hosts", self.targets()])
 
     def open_survey(self) -> None:
         if self.survey_w is None:
@@ -625,9 +742,10 @@ class FieldTest(QMainWindow):
     def set_channel(self) -> None:
         ch = str(self.channel.currentData())
         script = str(REPO / "src" / "wfb-radio.sh")
-        self.cmd_msg.setText(f"channel: retuning {self.host}, then this laptop…")
-        # the buoy first: once it has moved, the laptop must follow, and the buoy is only reachable over ssh
-        self.runner.run("channel", [script, "--channel", ch, "--hosts", self.host],
+        hosts = ",".join(b.host for b in self.buoys)
+        self.cmd_msg.setText(f"channel: retuning {hosts}, then this laptop…")
+        # the buoys first: once they have moved, the laptop must follow, and they are only reachable over ssh
+        self.runner.run("channel", [script, "--channel", ch, "--hosts", hosts],
                         ("laptop", lambda: as_root([script, "--channel", ch])))
 
     def _command_done(self, tag: str, text: str) -> None:
@@ -639,42 +757,49 @@ class FieldTest(QMainWindow):
 
     def _drain(self) -> None:
         n = 0
-        while n < 500:
+        while n < 1000:
             try:
-                b = self.rx.blocks.get_nowait()
+                blk = self.rx.blocks.get_nowait()
             except queue.Empty:
                 break
             n += 1
-            if b.unit != self.unit:
+            b = self.by_unit.get(blk.unit)
+            if b is None:
                 continue
-            if b.valid:
-                self.packet_s = b.samples.size / b.fs
-            if self.recorder:
-                self.recorder.write(b)
-            self.playout.put(b)
-        for b in self.playout.get(time.time()):
-            self.waterfall.push(b.samples, b.valid, b.fs)
-            if self.listen.isChecked() and b.valid:  # gaps: the player already played silence
-                if self.player is None:
-                    self.player = Player(DEFAULT_PLAY_CMD, int(round(b.fs)))
-                if not self.player.write(b.samples):
-                    self.listen.setChecked(False)
-                    self.statusBar().showMessage(f"Listen: the audio player exited ({DEFAULT_PLAY_CMD.split()[0]})")
+            if blk.valid:
+                b.packet_s = blk.samples.size / blk.fs
+            if b.recorder:
+                b.recorder.write(blk)
+            b.playout.put(blk)
+        now = time.time()
+        for b in self.buoys:
+            for blk in b.playout.get(now):
+                b.waterfall.push(blk.samples, blk.valid, blk.fs)
+                if b is self.source and self.listen.isChecked() and blk.valid:  # gaps: the player already played silence
+                    if self.player is None:
+                        self.player = Player(DEFAULT_PLAY_CMD, int(round(blk.fs)))
+                    if not self.player.write(blk.samples):
+                        self.listen.setChecked(False)
+                        self.statusBar().showMessage(f"Listen: the audio player exited ({DEFAULT_PLAY_CMD.split()[0]})")
         while not self.rx.statuses.empty():
             u, st, t = self.rx.statuses.get()
-            if self.status_f and u == self.unit:
+            if self.status_f and u in self.by_unit:
                 self.status_f.write(json.dumps({"arrival": round(t, 3), "unit": u, **st}) + "\n")
                 self.status_f.flush()
-        res = self.waterfall.image(float(self.fmax.currentData()), self.contrast.value())
-        if res is not None:
+        fmax, contrast = float(self.fmax.currentData()), self.contrast.value()
+        for b in self.buoys:
+            res = b.waterfall.image(fmax, contrast)
+            if res is None:
+                continue
             img, ftop = res
-            self.img.setImage(img, autoLevels=False, levels=(0, self.contrast.value()))
-            self.img.setRect(QRectF(-self.waterfall.span, 0, self.waterfall.span, ftop))
-            self.spec.setXRange(-self.waterfall.span, 0, padding=0)
-            self.spec.setYRange(0, ftop, padding=0)
+            wf = b.waterfall
+            self.imgs[b.unit].setImage(img, autoLevels=False, levels=(0, contrast))
+            self.imgs[b.unit].setRect(QRectF(-wf.span, 0, wf.span, ftop))
+            self.specs[b.unit].setXRange(-wf.span, 0, padding=0)
+            self.specs[b.unit].setYRange(0, ftop, padding=0)
 
-    def _set(self, key: str, text: str, colour: str | None = None) -> None:
-        lab = self.labels[key]
+    def _set(self, b: Buoy, key: str, text: str, colour: str | None = None) -> None:
+        lab = self.labels[(b.unit, key)]
         lab.setText(text)
         lab.setStyleSheet(f"color: {COLORS[colour]}; font-weight: bold" if colour else "")
 
@@ -685,10 +810,24 @@ class FieldTest(QMainWindow):
         self.ticks += 1
         if self.ticks % 5 == 0:  # iw takes a few ms
             self._read_rx_channel()
-        row = {"time": round(now, 3), "dt": round(dt, 3), "rx_channel": self.rx_channel}
+        stats = self.rx.stats()
+        rows = [self._tick_buoy(b, now, dt, since, stats.get(b.unit)) for b in self.buoys]
+        self.rows.extend(rows)
+        self._plot(now)
+        if self.metrics_f:
+            if self.metrics_w is None:
+                self.metrics_w = csv.DictWriter(self.metrics_f, fieldnames=METRICS_FIELDS, extrasaction="ignore")
+                if self._metrics_new:
+                    self.metrics_w.writeheader()
+            self.metrics_w.writerows(rows)
+            self.metrics_f.flush()
+
+    def _tick_buoy(self, b: Buoy, now: float, dt: float, since: float, stats) -> dict:
+        """One buoy's readouts for the last second; its row of metrics."""
+        row = {"time": round(now, 3), "unit": b.unit, "dt": round(dt, 3), "rx_channel": self.rx_channel}
 
         # radio link
-        secs = self.wfb.since(since)
+        secs = b.wfb.since(since)
         if secs:
             frames = sum(s.frames for s in secs)
             frags, frags_lost = sum(s.frags for s in secs), sum(s.frags_lost for s in secs)
@@ -700,36 +839,35 @@ class FieldTest(QMainWindow):
                 row.update(rssi_min=last.rssi[0], rssi=last.rssi[1], rssi_max=last.rssi[2],
                            snr_min=last.snr[0], snr=last.snr[1], snr_max=last.snr[2])
                 if last.rssi[1] > -10:  # a few metres away at high power: the receiver is overloaded
-                    self._set("rssi", f"{last.rssi[1]} dBm: saturated, not a real reading (too close or too much power)", "warn")
+                    self._set(b, "rssi", f"{last.rssi[1]} dBm: saturated, not a real reading (too close or too much power)", "warn")
                 else:
-                    self._set("rssi", f"{last.rssi[1]} dBm (min {last.rssi[0]}, max {last.rssi[2]})")
-                self._set("snr", f"{last.snr[1]} dB (min {last.snr[0]})", "ok" if last.snr[1] > 15 else "warn" if last.snr[1] > 8 else "bad")
+                    self._set(b, "rssi", f"{last.rssi[1]} dBm (min {last.rssi[0]}, max {last.rssi[2]})")
+                self._set(b, "snr", f"{last.snr[1]} dB (min {last.snr[0]})", "ok" if last.snr[1] > 15 else "warn" if last.snr[1] > 8 else "bad")
             else:
-                self._set("rssi", "no frames heard", "bad")
-                self._set("snr", "-")
+                self._set(b, "rssi", "no frames heard", "bad")
+                self._set(b, "snr", "-")
             raw = 100 * frags_lost / frags if frags else None
             row["raw_loss_pct"] = raw
-            self._set("frames", f"{frames / dt:.0f}/s" + (f", {row['dec_err']} undecryptable (wrong key?)" if row["dec_err"] else ""))
-            self._set("raw", f"{raw:.1f}%" if raw is not None else "-", None if raw is None else "ok" if raw < 5 else "warn" if raw < 25 else "bad")
-            self._set("fec", f"{fec / dt:.1f}/s")
-            self._set("lostfec", f"{lost / dt:.1f}/s", "ok" if lost == 0 else "bad")
+            self._set(b, "frames", f"{frames / dt:.0f}/s" + (f", {row['dec_err']} undecryptable (wrong key?)" if row["dec_err"] else ""))
+            self._set(b, "raw", f"{raw:.1f}%" if raw is not None else "-", None if raw is None else "ok" if raw < 5 else "warn" if raw < 25 else "bad")
+            self._set(b, "fec", f"{fec / dt:.1f}/s")
+            self._set(b, "lostfec", f"{lost / dt:.1f}/s", "ok" if lost == 0 else "bad")
             if last.fec:
                 k, n = last.fec
-                audio = f" (~{k * self.packet_s:.1f} s of audio)" if self.packet_s else ""
-                self._set("block", f"{k}/{n}{audio}" + (f", MCS {last.mcs}" if last.mcs is not None else ""))
+                audio = f" (~{k * b.packet_s:.1f} s of audio)" if b.packet_s else ""
+                self._set(b, "block", f"{k}/{n}{audio}" + (f", MCS {last.mcs}" if last.mcs is not None else ""))
                 row.update(fec_k=k, fec_n=n)
             if last.mcs is not None:
                 row["mcs"] = last.mcs
-        elif self.wfb.running:
-            self._set("rssi", "no report from wfb_rx", "warn")
+        elif b.wfb.running:
+            self._set(b, "rssi", "no report from wfb_rx", "warn")
         else:
-            msg = self.wfb.lines[-1] if self.wfb.lines else (self.link_error or "link stopped")
-            self._set("rssi", msg, "bad" if self.link_error or self.wfb.lines else "dim")
+            msg = b.wfb.lines[-1] if b.wfb.lines else (b.link_error or "link stopped")
+            self._set(b, "rssi", msg, "bad" if b.link_error or b.wfb.lines else "dim")
 
         # audio stream
-        stats = self.rx.stats().get(self.unit)
         if stats is not None:
-            p = self.prev_stats
+            p = b.prev_stats
             rec = stats.received - (p.received if p else 0)
             lost = stats.lost - (p.lost if p else 0)
             test = stats.test - (p.test if p else 0)
@@ -738,120 +876,115 @@ class FieldTest(QMainWindow):
             lat = sorted(stats.latency[-max(1, rec):]) if stats.latency and rec else []
             med = 1e3 * lat[len(lat) // 2] if lat else None
             row.update(pkts=rec, lost=lost, stream_loss_pct=loss, latency_ms=med, test_pkts=test, late=late)
-            self._set("late", f"{late} (arrived after their gap was filled)" if late else "0", "warn" if late else None)
+            self._set(b, "late", f"{late} (arrived after their gap was filled)" if late else "0", "warn" if late else None)
             # averaged over 8 s: with big FEC blocks the audio comes in bursts (wfb_tx holds it while it
             # paces out recovery packets), so a single second can be empty on a healthy link
-            self.pkt_hist.append((dt, rec))
-            rate = sum(n for _, n in self.pkt_hist) / sum(d for d, _ in self.pkt_hist)
-            expect = 1 / self.packet_s if self.packet_s else 25.0
-            self._set("pkts", f"{rate:.0f}/s over {sum(d for d, _ in self.pkt_hist):.0f} s (expect {expect:.0f})",
+            b.pkt_hist.append((dt, rec))
+            rate = sum(n for _, n in b.pkt_hist) / sum(d for d, _ in b.pkt_hist)
+            expect = 1 / b.packet_s if b.packet_s else 25.0
+            self._set(b, "pkts", f"{rate:.0f}/s over {sum(d for d, _ in b.pkt_hist):.0f} s (expect {expect:.0f})",
                       "ok" if rate > 0.9 * expect else "warn" if rate else "bad")
-            self._set("loss", f"{loss:.1f}%" if loss is not None else "-", None if loss is None else "ok" if loss < 1 else "warn" if loss < 10 else "bad")
-            self._set("latency", f"{med:.0f} ms (laptop clock)" if med is not None else "-")
-            self.prev_stats = stats
+            self._set(b, "loss", f"{loss:.1f}%" if loss is not None else "-", None if loss is None else "ok" if loss < 1 else "warn" if loss < 10 else "bad")
+            self._set(b, "latency", f"{med:.0f} ms (laptop clock)" if med is not None else "-")
+            b.prev_stats = stats
 
         # status from the buoy
-        st, at = self.rx.status.get(self.unit, (None, None))
+        st, at = self.rx.status.get(b.unit, (None, None))
         if st:
             age = now - at
-            self._set("statusage", f"{age:.0f} s ago", "ok" if age < 12 else "bad")
+            self._set(b, "statusage", f"{age:.0f} s ago", "ok" if age < 12 else "bad")
             pi, gps, ch, rec_ = st.get("pi") or {}, st.get("gps") or {}, st.get("chrony") or {}, st.get("rec") or {}
             if "volts" in pi:
-                self._set("volts", f"{pi['volts']:.3f} V")
+                self._set(b, "volts", f"{pi['volts']:.3f} V")
                 row["core_volts"] = pi["volts"]
             text, col = throttle_text(pi.get("throttled"))
-            self._set("throttled", text, col)
+            self._set(b, "throttled", text, col)
             row["throttled"] = pi.get("throttled")
             if "temp" in pi:
-                self._set("temp", f"{pi['temp']:.1f} °C", "ok" if pi["temp"] < 60 else "warn" if pi["temp"] < 75 else "bad")
+                self._set(b, "temp", f"{pi['temp']:.1f} °C", "ok" if pi["temp"] < 60 else "warn" if pi["temp"] < 75 else "bad")
                 row["temp"] = pi["temp"]
-            self._set("load", f"{pi.get('load', '-')}")
-            self._set("disk", f"{st['disk_gb']:.1f} GB" if "disk_gb" in st else "-")
-            self._set("rec", f"file {rec_.get('file', '-')}, {rec_.get('xruns', 0)} overruns" if rec_ else "no audio",
+            self._set(b, "load", f"{pi.get('load', '-')}")
+            self._set(b, "disk", f"{st['disk_gb']:.1f} GB" if "disk_gb" in st else "-")
+            self._set(b, "rec", f"file {rec_.get('file', '-')}, {rec_.get('xruns', 0)} overruns" if rec_ else "no audio",
                       "ok" if rec_ and not rec_.get("xruns") else "bad")
             mode = gps.get("mode", 0)
             sats = gps.get("sats")
             # gpsd doesn't always report how many it sees (0), only how many it uses
             seen = f"{sats[0]} of {sats[1]} satellites" if sats and sats[1] >= sats[0] > 0 else f"{sats[0]} satellites" if sats else ""
-            self._set("fix", f"{mode}D" + (f", {seen}" if seen else ""), "ok" if mode >= 2 else "bad")
+            self._set(b, "fix", f"{mode}D" + (f", {seen}" if seen else ""), "ok" if mode >= 2 else "bad")
             if "lat" in gps and mode >= 2:
-                self.buoy_pos = (gps["lat"], gps["lon"])
-                self._set("pos", f"{gps['lat']:.6f}, {gps['lon']:.6f}")
+                b.pos = (gps["lat"], gps["lon"])
+                self._set(b, "pos", f"{gps['lat']:.6f}, {gps['lon']:.6f}")
                 row.update(buoy_lat=gps["lat"], buoy_lon=gps["lon"])
                 t = self.laptop_gps.tpv
                 fixed = parse_latlon(self.ref.text())
                 if t and t.get("mode", 0) >= 2 and "lat" in t:
-                    d = distance_m((t["lat"], t["lon"]), self.buoy_pos)
-                    self._set("dist", f"{d:.0f} m (from the laptop's GPS)")
+                    d = distance_m((t["lat"], t["lon"]), b.pos)
+                    self._set(b, "dist", f"{d:.0f} m (from the laptop's GPS)")
                     row.update(distance_m=round(d, 1), laptop_lat=t["lat"], laptop_lon=t["lon"])
                 elif fixed:
-                    d = distance_m(fixed, self.buoy_pos)
-                    self._set("dist", f"{d:.0f} m (from the reference)")
+                    d = distance_m(fixed, b.pos)
+                    self._set(b, "dist", f"{d:.0f} m (from the reference)")
                     row.update(distance_m=round(d, 1), ref_lat=fixed[0], ref_lon=fixed[1])
                 else:
-                    self._set("dist", "- (set a reference below, or run gpsd with a USB GPS on the laptop)", "dim")
+                    self._set(b, "dist", "- (set a reference below, or run gpsd with a USB GPS on the laptop)", "dim")
             elif "lat" not in gps:
-                self._set("dist", "- (buoy has no GPS fix)", "dim")
-            self._set("sync", "locked to PPS" if ch.get("locked") else f"{ch.get('ref', '?')} {ch.get('leap', '')}",
+                self._set(b, "dist", "- (buoy has no GPS fix)", "dim")
+            self._set(b, "sync", "locked to PPS" if ch.get("locked") else f"{ch.get('ref', '?')} {ch.get('leap', '')}",
                       "ok" if ch.get("locked") else "bad")
             radio = st.get("radio") or {}
             if radio:
                 ch = radio.get("ch")
                 if ch and self.rx_channel and ch != self.rx_channel and not self.surveying():
-                    self._set("radio", f"buoy on {channel_label(ch)}, laptop on {channel_label(self.rx_channel)}: "
-                                       "they can't hear each other (Channel: Set retunes both)", "bad")
+                    self._set(b, "radio", f"buoy on {channel_label(ch)}, laptop on {channel_label(self.rx_channel)}: "
+                                          "they can't hear each other (Channel: Set retunes both)", "bad")
                 else:
-                    self._set("radio", radio_text(radio), None if radio.get("mode") == "monitor" else "bad")
+                    self._set(b, "radio", radio_text(radio), None if radio.get("mode") == "monitor" else "bad")
                 row.update(tx_power=radio.get("power"), channel=ch)
             else:
-                self._set("radio", "not reported (update the buoy: ./push.sh)", "dim")
+                self._set(b, "radio", "not reported (update the buoy: ./push.sh)", "dim")
             test_ = st.get("test")
-            self._set("test", f"{test_['call']} ({row.get('test_pkts', 0) / dt:.0f} pkts/s)" if test_ else "off")
+            self._set(b, "test", f"{test_['call']} ({row.get('test_pkts', 0) / dt:.0f} pkts/s)" if test_ else "off")
         else:
-            self._set("statusage", "no status yet", "bad")
-
-        # history and plots
-        self.rows.append(row)
-        self._plot(now)
-        if self.metrics_f:
-            if self.metrics_w is None:
-                self.metrics_w = csv.DictWriter(self.metrics_f, fieldnames=METRICS_FIELDS, extrasaction="ignore")
-                if self._metrics_new:
-                    self.metrics_w.writeheader()
-            self.metrics_w.writerow(row)
-            self.metrics_f.flush()
+            self._set(b, "statusage", "no status yet", "bad")
+        return row
 
     def _plot(self, now: float) -> None:
         span = float(self.window_s.currentData())
-        rows = [r for r in self.rows if r["time"] > now - span]
-        t = np.array([r["time"] for r in rows])
-        col = lambda k: np.array([np.nan if r.get(k) is None else float(r[k]) for r in rows])
-        for key, field_ in (("rssi", "rssi"), ("rssi_min", "rssi_min"), ("snr", "snr"), ("snr_min", "snr_min"),
-                            ("raw_loss", "raw_loss_pct"), ("stream_loss", "stream_loss_pct"),
-                            ("volts", "core_volts"), ("dist", "distance_m")):
-            self.curves[key].setData(t, col(field_), connect="finite")
-        # counts per update, as rates: updates can come late (they did when playback blocked the GUI)
-        dt = np.nan_to_num(col("dt"), nan=1.0).clip(0.2)
-        for key, field_ in (("fec", "fec_recovered"), ("lostfec", "lost_after_fec"), ("pps", "pkts")):
-            self.curves[key].setData(t, col(field_) / dt, connect="finite")
-        self.curves["latency"].setData(t, col("latency_ms") / 1e3, connect="finite")
-        self.curves["temp"].setData(t, col("temp") / 50, connect="finite")
-        pts = {"rssi_dist_5": [], "rssi_dist_24": []}
-        for r in self.rows:
-            if r.get("distance_m") is not None and r.get("rssi") is not None:
-                ch = r.get("rx_channel") or r.get("channel") or 165
-                pts["rssi_dist_24" if ch <= 14 else "rssi_dist_5"].append((r["distance_m"], r["rssi"]))
-        for key, p in pts.items():
-            self.curves[key].setData([x for x, _ in p], [y for _, y in p])
-        losses = np.concatenate([col("raw_loss_pct"), col("stream_loss_pct")])
-        top = np.nanmax(losses) if np.isfinite(losses).any() else 0
+        top = 0.0
+        for b in self.buoys:
+            rows = [r for r in self.rows if r["unit"] == b.unit and r["time"] > now - span]
+            t = np.array([r["time"] for r in rows])
+            col = lambda k: np.array([np.nan if r.get(k) is None else float(r[k]) for r in rows])
+            c = lambda key: self.curves[(b.unit, key)]
+            for key, field_ in (("rssi", "rssi"), ("rssi_min", "rssi_min"), ("snr", "snr"), ("snr_min", "snr_min"),
+                                ("raw_loss", "raw_loss_pct"), ("stream_loss", "stream_loss_pct"),
+                                ("volts", "core_volts"), ("dist", "distance_m")):
+                c(key).setData(t, col(field_), connect="finite")
+            # counts per update, as rates: updates can come late (they did when playback blocked the GUI)
+            dt = np.nan_to_num(col("dt"), nan=1.0).clip(0.2)
+            for key, field_ in (("fec", "fec_recovered"), ("lostfec", "lost_after_fec"), ("pps", "pkts")):
+                c(key).setData(t, col(field_) / dt, connect="finite")
+            c("latency").setData(t, col("latency_ms") / 1e3, connect="finite")
+            c("temp").setData(t, col("temp") / 50, connect="finite")
+            pts = {"rssi_dist_5": [], "rssi_dist_24": []}
+            for r in self.rows:
+                if r["unit"] == b.unit and r.get("distance_m") is not None and r.get("rssi") is not None:
+                    ch = r.get("rx_channel") or r.get("channel") or 165
+                    pts["rssi_dist_24" if ch <= 14 else "rssi_dist_5"].append((r["distance_m"], r["rssi"]))
+            for key, p in pts.items():
+                c(key).setData([x for x, _ in p], [y for _, y in p])
+            losses = np.concatenate([col("raw_loss_pct"), col("stream_loss_pct")])
+            if np.isfinite(losses).any():
+                top = max(top, float(np.nanmax(losses)))
         self.plots["loss"].setYRange(0, max(5.0, 1.1 * top), padding=0)  # 0-5 % at least, never negative
         self.plots["rssi"].setXRange(now - span, now, padding=0)
 
     def closeEvent(self, e) -> None:
         self.fast.stop()
         self.slow.stop()
-        self.wfb.stop()
+        for b in self.buoys:
+            b.wfb.stop()
         if self.survey_w:
             self.survey_w.close()  # stops a running survey, which retunes back
         if self.record.isChecked():
@@ -865,9 +998,11 @@ class FieldTest(QMainWindow):
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="tdoa-fieldtest", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--host", default="drifter3", help="buoy, for test calls and power over ssh")
-    ap.add_argument("--port", type=int, help="its wfb-ng radio port (default: the unit number in --host)")
-    ap.add_argument("--unit", help="its unit id in the stream (default: from --host)")
+    ap.add_argument("--host", action="append", metavar="HOST",
+                    help="buoy to receive (repeatable, or comma-separated: --host drifter2,drifter3; default drifter3); "
+                         "test calls and settings go to it over ssh")
+    ap.add_argument("--port", type=int, help="its wfb-ng radio port, for a single buoy (default: the unit number in --host)")
+    ap.add_argument("--unit", help="its unit id in the stream, for a single buoy (default: from --host)")
     ap.add_argument("--udp-port", type=int, default=5600)
     ap.add_argument("--key", default=str(Path.home() / ".config/drifter/wfb/gs.key"))
     ap.add_argument("--ref", default="", metavar="LAT,LON",
@@ -875,13 +1010,15 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     if a.ref and parse_latlon(a.ref) is None:
         ap.error("--ref must be LAT,LON in degrees")
-    unit = a.unit or (a.host[len("drifter"):].lstrip("-_") if a.host.startswith("drifter") else a.host)
-    port = a.port if a.port is not None else (int(unit) if unit.isdigit() else 0)
+    try:
+        buoys = parse_buoys(a.host, a.port, a.unit)
+    except ValueError as e:
+        ap.error(str(e))
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
     app = QApplication(sys.argv[:1])
-    w = FieldTest(a.host, port, unit, a.udp_port, a.key, a.ref)
+    w = FieldTest(buoys, a.udp_port, a.key, a.ref)
     avail = app.primaryScreen().availableGeometry()
-    w.resize(min(1800, avail.width()), min(980, avail.height() - 40))  # leave room for the title bar
+    w.resize(min(1800 + 230 * (len(buoys) - 1), avail.width()), min(980, avail.height() - 40))  # room for the title bar
     w.show()
     return app.exec()
 

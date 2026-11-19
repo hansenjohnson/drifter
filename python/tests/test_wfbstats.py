@@ -154,3 +154,16 @@ def test_playout_releases_blocks_evenly_after_the_delay():
     p.delay = 0
     p.put(blk(10.0, 30.0))
     assert len(p.get(0.0)) == 1                            # 0 = straight through
+
+
+def test_fieldtest_buoys_from_hosts():
+    pytest.importorskip("PySide6.QtWidgets")
+    from tdoa.gui.fieldtest import parse_buoys
+    assert parse_buoys(None) == [("drifter3", "3", 3)]
+    assert parse_buoys(["drifter2,drifter3"]) == [("drifter2", "2", 2), ("drifter3", "3", 3)]
+    assert parse_buoys(["drifter3", "drifter-4"]) == [("drifter3", "3", 3), ("drifter-4", "4", 4)]
+    assert parse_buoys(["bench"], port=7, unit="9") == [("bench", "9", 7)]
+    for bad in (dict(hosts=["drifter2", "drifter2"]), dict(hosts=["drifter2,drifter3"], port=2),
+                dict(hosts=["a", "b"])):  # listed twice; --port with two; both on port 0
+        with pytest.raises(ValueError):
+            parse_buoys(**bad)
