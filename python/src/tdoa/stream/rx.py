@@ -152,7 +152,7 @@ class UnitStream:
         return out
 
     def _block(self, p: P.AudioPacket, arrival: float) -> Block:
-        x = p.samples()
+        x = np.frombuffer(p.payload, dtype="<i2").astype(np.float32) / 32768.0
         self.last = p
         self.next_index = p.sample_index + x.size
         return Block(self.unit, p.session, p.sample_index, p.t_first, p.fs, x, True, p.timing,

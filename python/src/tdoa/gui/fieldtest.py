@@ -2,7 +2,6 @@
 
     uv run --extra gui tdoa-fieldtest                 # drifter3 on radio port 3
     uv run --extra gui tdoa-fieldtest --host drifter2 --port 2
-    uv run --extra gui tdoa-fieldtest --rfd /dev/rfd900    # and the 900 MHz link (RFD900x) beside it
 
 Starts wfb_rx itself (src/install-wfb.sh --boat must have been run) and receives the stream with
 tdoa.stream.rx. Shows signal strength, SNR, on-air and residual packet loss, error correction,
@@ -16,16 +15,6 @@ an IP connection to the buoy: shore Wi-Fi or a hotspot both join. The radio link
 channel (2.4 or 5 GHz band) is changed on both ends: the buoy over ssh first, then the laptop's
 adapter (as root: sudo, or pkexec asks for the password). "Survey channels" shows how busy each
 channel is at the laptop (tdoa/stream/survey.py; the link drops out while it runs).
-
-With --rfd the 900 MHz link runs alongside (src/install-rfd.sh, push.sh --rfd): the window runs the
-bridge to the laptop's RFD900x itself (tdoa.stream.rfd) and receives the buoy's second, slower stream
-on --rfd-udp-port. Its own boxes show the modems' signal and noise at both ends, radio errors, the
-bridge's framing errors and lost datagrams, and the buoy's queue (datagrams dropped because the link
-can't keep up), with its audio's packets, loss and latency; the plots overlay it on the Wi-Fi link's.
-Its settings (air speed, power) are changed over the 900 MHz link itself (AT/RT commands), not ssh.
-With both links, each has its own spectrogram, side by side, and a panel compares them over the last
-minute; a checkbox beside "Start link" turns either one off during a test, and "Listen to" picks
-which one Listen plays. --no-wfb: the 900 MHz link alone.
 """
 
 from __future__ import annotations
@@ -51,7 +40,6 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from ..stream import testcalls
-from ..stream.rfd import Bridge, parse_ati5, rssi_dbm, set_commands
 from ..stream.rx import DEFAULT_PLAY_CMD, Player, Receiver, UnitRecorder
 from ..stream.status import GpsdWatcher
 from ..stream.testcalls import distance_m
@@ -66,19 +54,9 @@ METRICS_FIELDS = ["time", "dt", "frames", "frags", "frags_lost", "raw_loss_pct",
                   "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
                   "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
                   "throttled", "temp", "tx_power", "channel", "rx_channel",
-                  "buoy_lat", "buoy_lon", "laptop_lat", "laptop_lon", "ref_lat", "ref_lon", "distance_m",
-                  # the 900 MHz link (--rfd): the laptop's modem's RADIO_STATUS (rssi, noise: here; rem*: at the
-                  # buoy), radio errors and corrections, the bridge's serial bytes and losses, the buoy's queue,
-                  # and its audio stream
-                  "rfd_rssi", "rfd_noise", "rfd_remrssi", "rfd_remnoise", "rfd_txbuf", "rfd_rxerrors", "rfd_fixed",
-                  "rfd_bytes", "rfd_crc_err", "rfd_incomplete", "rfd_missing", "rfd_buoy_txbuf", "rfd_buoy_drops",
-                  "rfd_buoy_queue", "rfd_pkts", "rfd_lost", "rfd_stream_loss_pct", "rfd_late", "rfd_latency_ms",
-                  "rfd_rate"]
-# air speeds offered (kbit/s; SiK S2): faster carries more audio, slower reaches further
-RFD_AIR_SPEEDS = (64, 125, 224)  # S2 values SiK 3.57 accepts on the RFD900UX2 (also 12, too slow for audio)
+                  "buoy_lat", "buoy_lon", "laptop_lat", "laptop_lon", "ref_lat", "ref_lon", "distance_m"]
 # wfb channels offered in the window (wfb-radio.sh --channel accepts a few more); US, no radar detection
 CHANNELS = (1, 6, 11, 149, 153, 157, 161, 165)
-LINK_NAMES = {"wfb": "Wi-Fi", "rfd": "900 MHz"}
 COLORS = {"ok": "#2e7d32", "warn": "#ef6c00", "bad": "#c62828", "dim": "#757575"}
 
 
@@ -148,65 +126,6 @@ def radio_text(r: dict) -> str:
     return out
 
 
-def rfd_settings_text(transcript: str) -> str:
-    """'buoy: air_speed 224, ...; laptop: ...' from the RTI5 / ATI5 replies of Bridge.at."""
-    remote, _, local = transcript.partition("ATI5:")
-    out = []
-    for name, part in (("buoy", remote), ("laptop", local)):
-        r = parse_ati5(part)
-        keys = ("AIR_SPEED", "TXPOWER", "NETID", "MAVLINK", "SERIAL_SPEED", "RTSCTS", "MAX_WINDOW", "RSSI_IN_DBM")
-        out.append(f"{name}: " + (", ".join(f"{k.lower()} {r[k][1]}" for k in keys if k in r) if r else "no answer"))
-    return "; ".join(out)
-
-
-def link_summary(rows: list[dict], prefix: str = "") -> dict:
-    """Loss (%), packets/s, median latency (ms), latest signal (dBm) and margin over noise (dB) of one
-    link across these per-second rows of metrics. prefix: "" for Wi-Fi, "rfd_" for 900 MHz."""
-    def last(key: str):
-        return next((r[key] for r in reversed(rows) if r.get(key) is not None), None)
-
-    pkts = sum(r.get(prefix + "pkts") or 0 for r in rows)
-    lost = sum(r.get(prefix + "lost") or 0 for r in rows)
-    span = sum(r.get("dt") or 0 for r in rows)
-    lat = sorted(r[prefix + "latency_ms"] for r in rows if r.get(prefix + "latency_ms") is not None)
-    signal, snr, noise = last(prefix + "rssi"), last(prefix + "snr"), last(prefix + "noise")
-    margin = snr if snr is not None else None if signal is None or noise is None else signal - noise
-    return {"loss": 100 * lost / (pkts + lost) if pkts + lost else None, "rate": pkts / span if span else None,
-            "latency": lat[len(lat) // 2] if lat else None, "signal": signal, "margin": margin}
-
-
-def u16_delta(new: int, old: int | None) -> int | None:
-    """Increase of a 16-bit counter that wraps (RADIO_STATUS rxerrors, fixed)."""
-    return None if old is None else (new - old) & 0xFFFF
-
-
-class StreamStats:
-    """Per-update packets, loss, late packets and latency of one stream, from its Receiver's counters."""
-
-    def __init__(self):
-        self.prev = None
-        self.hist: deque[tuple[float, int]] = deque(maxlen=8)  # (dt, packets) of recent updates
-
-    def update(self, stats, dt: float) -> dict | None:
-        if stats is None:
-            return None
-        p = self.prev
-        rec = stats.received - (p.received if p else 0)
-        lost = stats.lost - (p.lost if p else 0)
-        late = stats.late - (p.late if p else 0)
-        loss = 100 * lost / (rec + lost) if (rec + lost) else None
-        lat = sorted(stats.latency[-max(1, rec):]) if stats.latency and rec else []
-        self.prev = stats
-        # averaged over 8 s: with big FEC blocks the audio comes in bursts (wfb_tx holds it while it
-        # paces out recovery packets), so a single second can be empty on a healthy link
-        self.hist.append((dt, rec))
-        span = sum(d for d, _ in self.hist)
-        return {"pkts": rec, "lost": lost, "late": late, "stream_loss_pct": loss,
-                "latency_ms": 1e3 * lat[len(lat) // 2] if lat else None,
-                "test_pkts": stats.test - (p.test if p else 0),
-                "rate": sum(n for _, n in self.hist) / span if span else 0.0, "span": span}
-
-
 def metrics_path(d: Path) -> Path:
     """d/metrics.csv, or a new metrics-<time>.csv if that one has other columns (an older version's)."""
     path = d / "metrics.csv"
@@ -272,7 +191,7 @@ class Waterfall:
         One overall median, not one per frequency, so steady tones stay visible."""
         if self.cols is None:
             return None
-        n = min(int(fmax / (self.fs / self.nfft)) + 1, self.nfft // 2 + 1)  # a slow stream stops at its Nyquist
+        n = int(fmax / (self.fs / self.nfft)) + 1
         s = self.cols[:, :n]
         if np.all(np.isnan(s)):
             return np.zeros((n, s.shape[0])), n * self.fs / self.nfft
@@ -330,16 +249,6 @@ class Runner(QObject):
             self.done.emit(tag, "\n".join(outs))
         threading.Thread(target=go, daemon=True).start()
 
-    def call(self, tag: str, fn) -> None:
-        """Run fn() (returning text) in a thread and report it the same way."""
-        def go():
-            try:
-                out = fn()
-            except Exception as e:  # reported in the window, not raised in a thread
-                out = f"failed: {e}"
-            self.done.emit(tag, out)
-        threading.Thread(target=go, daemon=True).start()
-
 
 def series_plot(title: str, units: str) -> pg.PlotWidget:
     w = pg.PlotWidget(axisItems={"bottom": pg.DateAxisItem(utcOffset=0)})
@@ -352,40 +261,26 @@ def series_plot(title: str, units: str) -> pg.PlotWidget:
 
 
 class FieldTest(QMainWindow):
-    def __init__(self, host: str, radio_port: int, unit: str, udp_port: int, key: str, ref: str = "",
-                 rfd: str | None = None, rfd_udp_port: int = 5610, rfd_baud: int = 230400, wfb: bool = True,
-                 rfd_latency: float = 2.0):
+    def __init__(self, host: str, radio_port: int, unit: str, udp_port: int, key: str, ref: str = ""):
         super().__init__()
-        self.setWindowTitle(f"Drifter field test: {host}" + (f" (radio port {radio_port})" if wfb else "")
-                            + (" + 900 MHz" if rfd and wfb else " (900 MHz)" if rfd else ""))
+        self.setWindowTitle(f"Drifter field test: {host} (radio port {radio_port})")
         self.host, self.radio_port, self.unit, self.key = host, radio_port, unit, key
         # wait up to 6 s for a missing packet (wfb-ng repairs ~4 s FEC blocks); in-order packets pass at once
         self.rx = Receiver(udp_port, "127.0.0.1", latency_s=6.0)
         self.rx.start()
-        self.wfb = WfbReceiver(key, radio_port, dest_port=udp_port, block_timeout_ms=rx_block_timeout_ms()) \
-            if wfb else None
-        # the 900 MHz link: our bridge to the laptop's modem, forwarding to its own receiver. No FEC
-        # blocks to wait for: a missing packet is lost unless the radio's own retries bring it soon
-        self.rfd = Bridge(rfd, rfd_baud, forward=("127.0.0.1", rfd_udp_port)) if rfd else None
-        self.rfd_rx = Receiver(rfd_udp_port, "127.0.0.1", latency_s=rfd_latency).start() if rfd else None
-        self.rfd_error = ""
-        self.rfd_radio_prev: dict | None = None
-        self.streams = {"wfb": StreamStats(), "rfd": StreamStats()}
-        self.links = [k for k, on in (("wfb", wfb), ("rfd", rfd)) if on] or ["wfb"]
-        self.source = self.links[0]   # what Listen plays
-        self.rfd_recorder: UnitRecorder | None = None
-        self.packet_s_rfd: float | None = None
-        self.fs_rfd: float | None = None   # the 900 MHz stream's sample rate
+        self.wfb = WfbReceiver(key, radio_port, dest_port=udp_port, block_timeout_ms=rx_block_timeout_ms())
         self.laptop_gps = GpsdWatcher()  # only if the laptop runs gpsd with a GPS
         self.laptop_gps.start()
-        self.waterfalls = {k: Waterfall() for k in self.links}
-        self.playouts = {k: Playout() for k in self.links}
+        self.waterfall = Waterfall()
+        self.playout = Playout()
         self.player: Player | None = None
         self.recorder: UnitRecorder | None = None
         self.metrics_f = self.metrics_w = self.status_f = None
         self.rows: deque[dict] = deque(maxlen=3600)
+        self.prev_stats = None
         self.packet_s: float | None = None  # audio per packet (stream_tx --frame-ms), from the stream
         self.buoy_pos: tuple[float, float] | None = None
+        self.pkt_hist: deque[tuple[float, int]] = deque(maxlen=8)  # (dt, packets) of recent ticks
         self.last_tick = time.time()
         self.link_error = ""
         self.rx_channel = iface_channel(find_adapter())  # the laptop's adapter; re-read every few seconds
@@ -410,17 +305,11 @@ class FieldTest(QMainWindow):
         for label, s in (("2 min", 120), ("5 min", 300), ("15 min", 900), ("60 min", 3600)):
             self.window_s.addItem(label, s)
         self.window_s.setCurrentIndex(1)
-        self.link_checks: dict[str, QCheckBox] = {}
-        if len(self.links) == 2:
-            for k in self.links:
-                c = self.link_checks[k] = QCheckBox(LINK_NAMES[k])
-                c.setToolTip(f"Run the {LINK_NAMES[k]} link; untick it to test the other one alone")
-                c.toggled.connect(lambda on, key=k: self.set_link(key, on))
         top = QHBoxLayout()
-        for w in (self.link_b, *self.link_checks.values(), self.link_state, QLabel("   "), self.record, self.out_dir,
-                  browse, self.listen, QLabel("Plots:"), self.window_s):
+        for w in (self.link_b, self.link_state, QLabel("   "), self.record, self.out_dir, browse, self.listen,
+                  QLabel("Plots:"), self.window_s):
             top.addWidget(w)
-        top.setStretch(top.indexOf(self.out_dir), 1)  # the save folder takes the spare width
+        top.setStretch(4, 1)  # the save folder takes the spare width
 
         # --- left: readouts and controls
         self.labels: dict[str, QLabel] = {}
@@ -439,37 +328,16 @@ class FieldTest(QMainWindow):
             return g
 
         left = QVBoxLayout()
-        if len(self.links) == 2:
-            cmp_box = QGroupBox("Wi-Fi vs 900 MHz (last 60 s)")
-            cg = QGridLayout(cmp_box)
-            cg.setContentsMargins(6, 4, 6, 4)
-            cg.setVerticalSpacing(1)
-            for col, k in enumerate(self.links, 1):
-                cg.addWidget(QLabel(f"<b>{LINK_NAMES[k]}</b>"), 0, col)
-            for i, (field_, title) in enumerate((("loss", "Packet loss"), ("rate", "Packets/s"), ("latency", "Latency"),
-                                                 ("signal", "Signal"), ("margin", "Margin")), 1):
-                cg.addWidget(QLabel(title), i, 0)
-                for col, k in enumerate(self.links, 1):
-                    self.labels[f"cmp_{k}_{field_}"] = lab = QLabel("-")
-                    cg.addWidget(lab, i, col)
-            left.addWidget(cmp_box)
-        left.addWidget(box("Wi-Fi link (wfb_rx)", [("rssi", "Signal"), ("snr", "SNR"), ("frames", "Frames"),
+        left.addWidget(box("Radio link (wfb_rx)", [("rssi", "Signal"), ("snr", "SNR"), ("frames", "Frames"),
                                                    ("block", "FEC block"), ("raw", "On-air loss"),
                                                    ("fec", "FEC recovered"), ("lostfec", "Lost after FEC")]))
-        left.addWidget(box("Audio stream (Wi-Fi)",
-                           [("pkts", "Packets"), ("loss", "Loss"), ("late", "Too late"),
-                            ("latency", "Latency"), ("test", "Test call"), ("statusage", "Last status")]))
-        if rfd:
-            left.addWidget(box(f"900 MHz link (RFD900x, {rfd})",
-                               [("rfd_rssi", "Signal"), ("rfd_rem", "At the buoy"), ("rfd_err", "Radio errors"),
-                                ("rfd_serial", "Bridge"), ("rfd_buoy", "Buoy queue")]))
-            left.addWidget(box("Audio stream (900 MHz)", [("rfd_pkts", "Packets"), ("rfd_loss", "Loss"),
-                                                          ("rfd_late", "Too late"), ("rfd_latency", "Latency")]))
+        left.addWidget(box("Audio stream", [("pkts", "Packets"), ("loss", "Loss"), ("late", "Too late"),
+                                            ("latency", "Latency"), ("test", "Test call"), ("statusage", "Last status")]))
         left.addWidget(box("Buoy power", [("volts", "Core voltage"), ("throttled", "Power flags"),
                                           ("temp", "Temperature"), ("load", "CPU load"), ("disk", "Disk free"),
                                           ("rec", "Recorder")]))
         gps_box = box("Buoy GPS, clock and radio", [("fix", "Fix"), ("pos", "Position"), ("dist", "Distance"),
-                                                     ("sync", "Clock"), ("radio", "Wi-Fi radio")])
+                                                     ("sync", "Clock"), ("radio", "Radio")])
         self.ref = QLineEdit(ref)
         self.ref.setPlaceholderText("lat, lon (blank: the laptop's GPS)")
         self.ref.setToolTip("Where distance is measured from when the laptop has no GPS fix")
@@ -510,7 +378,7 @@ class FieldTest(QMainWindow):
         tg.addLayout(buttons, 2, 2, 1, 2)
         left.addWidget(tc)
 
-        pw = QGroupBox("Wi-Fi link settings (buoy over ssh)")
+        pw = QGroupBox("Buoy link settings (over ssh)")
         pg_ = QGridLayout(pw)
         pg_.setContentsMargins(6, 4, 6, 4)
         pg_.setVerticalSpacing(3)
@@ -554,31 +422,6 @@ class FieldTest(QMainWindow):
         survey_b.clicked.connect(self.open_survey)
         pg_.addWidget(survey_b, 3, 1, 1, 3)
         left.addWidget(pw)
-        if rfd:
-            rw = QGroupBox("900 MHz settings (over the 900 MHz link)")
-            rg = QGridLayout(rw)
-            rg.setContentsMargins(6, 4, 6, 4)
-            rg.setVerticalSpacing(3)
-            self.rfd_air = QComboBox()
-            for v in RFD_AIR_SPEEDS:
-                self.rfd_air.addItem(f"{v} kbit/s", v)
-            self.rfd_air.setCurrentIndex(RFD_AIR_SPEEDS.index(64))  # the ADPCM stream fits; the longest range
-            self.rfd_air.setToolTip("Air data rate (S2), the same on both modems; slower rates reach further. The "
-                                    "5-bit ADPCM stream (4410 Hz, 160 ms packets) needs ~3.6 kB/s, which fits 64 kbit/s (~5 kB/s); "
-                                    "uncompressed 4410 Hz (~11 kB/s) needs 224.")
-            self.rfd_power = QSpinBox(minimum=1, maximum=30, value=20, suffix=" dBm")
-            self.rfd_power.setToolTip("Transmit power (S4), set on both modems; 30 dBm (1 W) is the FCC limit "
-                                      "with the 3 dBi antennas")
-            set_b, read_b = QPushButton("Set"), QPushButton("Read")
-            set_b.setToolTip("Writes both modems: the buoy's over the radio first (RT commands), then the laptop's. "
-                             "The link pauses a few seconds while they restart.")
-            set_b.clicked.connect(self.set_rfd)
-            read_b.clicked.connect(self.read_rfd)
-            for col, w in enumerate((QLabel("Air"), self.rfd_air, QLabel("Power"), self.rfd_power)):
-                rg.addWidget(w, 0, col)
-            rg.addWidget(set_b, 1, 2)
-            rg.addWidget(read_b, 1, 3)
-            left.addWidget(rw)
         self.cmd_msg = QLabel()
         self.cmd_msg.setWordWrap(True)
         left.addWidget(self.cmd_msg)
@@ -605,44 +448,24 @@ class FieldTest(QMainWindow):
         self.smooth.setToolTip("Show and play the audio this long after it was captured, so it scrolls smoothly: the "
                                "robust link delivers it in ~2 s bursts. 0 = as it arrives; ~4.5 s also hides the pause while "
                                "a block is repaired. Recording is not delayed.")
-        self.smooth.valueChanged.connect(lambda v: [setattr(p, "delay", v) for p in self.playouts.values()])
-        self.source_box = QComboBox()
-        for name, key in (("Wi-Fi", "wfb"), ("900 MHz", "rfd")):
-            if (key == "wfb" and wfb) or (key == "rfd" and rfd):
-                self.source_box.addItem(name, key)
-        self.source_box.setToolTip("Which link's audio Listen plays")
-        self.source_box.currentIndexChanged.connect(lambda _: self.set_source(self.source_box.currentData()))
+        self.smooth.valueChanged.connect(lambda v: setattr(self.playout, "delay", v))
         sbar = QHBoxLayout()
-        for w in (QLabel("<b>Spectrogram</b> (last 30 s; black = dropped audio)"),
-                  *((QLabel("Listen to"), self.source_box) if self.source_box.count() > 1 else ()),
-                  QLabel("Max freq"), self.fmax, QLabel("Smoothing"), self.smooth,
+        for w in (QLabel("<b>Spectrogram</b> (last 30 s; black = dropped audio)"), QLabel("Max freq"), self.fmax,
+                  QLabel("Smoothing"), self.smooth,
                   QLabel("Contrast"), self.contrast):
             sbar.addWidget(w)
         sbar.addStretch()
-        self.specs: dict[str, pg.PlotWidget] = {}
-        self.imgs: dict[str, pg.ImageItem] = {}
-        specs_row = QHBoxLayout()
-        specs_row.setContentsMargins(0, 0, 0, 0)
-        for k in self.links:
-            sp = self.specs[k] = pg.PlotWidget()
-            sp.setTitle(LINK_NAMES[k], size="9pt")  # always: with one link it still says which
-            sp.setLabel("left", "Hz")
-            sp.setLabel("bottom", "seconds ago (plus the smoothing delay)")
-            sp.setMouseEnabled(x=False, y=False)
-            sp.setMinimumHeight(220)
-            img = self.imgs[k] = pg.ImageItem(axisOrder="row-major")
-            img.setColorMap(pg.colormap.get("magma"))
-            sp.addItem(img)
-            specs_row.addWidget(sp)
-        specs_w = QWidget()
-        specs_w.setLayout(specs_row)
+        self.spec = pg.PlotWidget()
+        self.spec.setLabel("left", "Hz")
+        self.spec.setLabel("bottom", "seconds ago (plus the smoothing delay)")
+        self.spec.setMouseEnabled(x=False, y=False)
+        self.img = pg.ImageItem(axisOrder="row-major")
+        self.img.setColorMap(pg.colormap.get("magma"))
+        self.spec.addItem(self.img)
 
         self.plots = {k: series_plot(t, u) for k, t, u in (
-            # the legends name each curve's link; titles stay short enough not to be cut off
-            ("rssi", "Signal strength", "dBm"), ("snr", "SNR / margin" if rfd else "SNR", "dB"),
-            ("loss", "Packet loss", "%"),
-            ("fec", "FEC / radio errors" if rfd else "Error correction", "packets/s"),
-            ("pkts", "Audio stream", "packets/s, s"),
+            ("rssi", "Signal strength", "dBm"), ("snr", "SNR", "dB"), ("loss", "Packet loss", "%"),
+            ("fec", "Error correction", "packets/s"), ("pkts", "Stream", "packets/s, s"),
             ("power", "Buoy core voltage / temperature", "V, °C/50"), ("dist", "Distance to buoy", "m"))}
         # signal against distance (all history, not a time axis)
         self.plots["rssi_dist"] = w = pg.PlotWidget()
@@ -653,38 +476,25 @@ class FieldTest(QMainWindow):
         w.addLegend(offset=(5, 5), labelTextSize="8pt")
         pen = lambda c, w=1.5, s=Qt.SolidLine: pg.mkPen(c, width=w, style=s)
         self.curves = {
-            "rssi": self.plots["rssi"].plot(name="Wi-Fi avg", pen=pen("#29b6f6")),
-            "rssi_min": self.plots["rssi"].plot(name="Wi-Fi min", pen=pen("#29b6f6", 1, Qt.DotLine)),
-            "snr": self.plots["snr"].plot(name="Wi-Fi avg", pen=pen("#66bb6a")),
-            "snr_min": self.plots["snr"].plot(name="Wi-Fi min", pen=pen("#66bb6a", 1, Qt.DotLine)),
-            "raw_loss": self.plots["loss"].plot(name="Wi-Fi on air", pen=pen("#ffa726")),
-            "stream_loss": self.plots["loss"].plot(name="Wi-Fi after FEC", pen=pen("#ef5350", 2)),
-            "fec": self.plots["fec"].plot(name="Wi-Fi recovered", pen=pen("#ab47bc")),
-            "lostfec": self.plots["fec"].plot(name="Wi-Fi lost", pen=pen("#ef5350")),
-            "pps": self.plots["pkts"].plot(name="Wi-Fi packets/s", pen=pen("#26a69a")),
-            "latency": self.plots["pkts"].plot(name="Wi-Fi latency s", pen=pen("#bdbdbd", 1)),
+            "rssi": self.plots["rssi"].plot(name="avg", pen=pen("#29b6f6")),
+            "rssi_min": self.plots["rssi"].plot(name="min", pen=pen("#29b6f6", 1, Qt.DotLine)),
+            "snr": self.plots["snr"].plot(name="avg", pen=pen("#66bb6a")),
+            "snr_min": self.plots["snr"].plot(name="min", pen=pen("#66bb6a", 1, Qt.DotLine)),
+            "raw_loss": self.plots["loss"].plot(name="on air", pen=pen("#ffa726")),
+            "stream_loss": self.plots["loss"].plot(name="after FEC", pen=pen("#ef5350", 2)),
+            "fec": self.plots["fec"].plot(name="recovered", pen=pen("#ab47bc")),
+            "lostfec": self.plots["fec"].plot(name="lost", pen=pen("#ef5350")),
+            "pps": self.plots["pkts"].plot(name="packets/s", pen=pen("#26a69a")),
+            "latency": self.plots["pkts"].plot(name="latency s", pen=pen("#bdbdbd", 1)),
             "volts": self.plots["power"].plot(name="core V", pen=pen("#ffee58")),
             "temp": self.plots["power"].plot(name="temp/50", pen=pen("#ff7043", 1)),
             "dist": self.plots["dist"].plot(name="distance", pen=pen("#8d6e63", 2)),
             # by the band the laptop heard it on, to compare the two
-            "rssi_dist_5": self.plots["rssi_dist"].plot(name="Wi-Fi 5 GHz", pen=None, symbol="o", symbolSize=4, symbolPen=None,
+            "rssi_dist_5": self.plots["rssi_dist"].plot(name="5 GHz", pen=None, symbol="o", symbolSize=4, symbolPen=None,
                                                         symbolBrush=pg.mkBrush(41, 182, 246, 120)),
-            "rssi_dist_24": self.plots["rssi_dist"].plot(name="Wi-Fi 2.4 GHz", pen=None, symbol="o", symbolSize=4,
+            "rssi_dist_24": self.plots["rssi_dist"].plot(name="2.4 GHz", pen=None, symbol="o", symbolSize=4,
                                                          symbolPen=None, symbolBrush=pg.mkBrush(255, 167, 38, 120)),
         }
-        if rfd:  # the 900 MHz link in magenta beside the Wi-Fi link's curves
-            c9 = "#ec407a"
-            self.curves.update({
-                "rfd_rssi": self.plots["rssi"].plot(name="900 MHz", pen=pen(c9)),
-                "rfd_noise": self.plots["rssi"].plot(name="900 MHz noise", pen=pen(c9, 1, Qt.DotLine)),
-                "rfd_margin": self.plots["snr"].plot(name="900 MHz signal - noise", pen=pen(c9)),
-                "rfd_stream_loss": self.plots["loss"].plot(name="900 MHz", pen=pen(c9, 2)),
-                "rfd_rxerrors": self.plots["fec"].plot(name="900 MHz rx errors", pen=pen(c9, 1)),
-                "rfd_pps": self.plots["pkts"].plot(name="900 MHz packets/s", pen=pen(c9)),
-                "rfd_latency": self.plots["pkts"].plot(name="900 MHz latency s", pen=pen(c9, 1, Qt.DashLine)),
-                "rssi_dist_900": self.plots["rssi_dist"].plot(name="900 MHz", pen=None, symbol="o", symbolSize=4,
-                                                              symbolPen=None, symbolBrush=pg.mkBrush(236, 64, 122, 140)),
-            })
         grid = QGridLayout()
         grid.setContentsMargins(0, 0, 0, 0)
         for i, k in enumerate(self.plots):
@@ -694,7 +504,8 @@ class FieldTest(QMainWindow):
                 self.plots[k].setXLink(self.plots["rssi"])
         right = QVBoxLayout()
         right.addLayout(sbar)
-        right.addWidget(specs_w, 3)
+        self.spec.setMinimumHeight(220)
+        right.addWidget(self.spec, 3)
         gw = QWidget()
         gw.setLayout(grid)
         right.addWidget(gw, 4)
@@ -721,72 +532,28 @@ class FieldTest(QMainWindow):
 
     # --- link, recording, listening ------------------------------------------------
 
-    def links_running(self) -> bool:
-        return any(link is not None and link.running for link in (self.wfb, self.rfd))
-
-    def _link(self, key: str):
-        return self.wfb if key == "wfb" else self.rfd
-
-    def _start_link(self, key: str) -> str | None:
-        """Start one link if it isn't running; what went wrong, if it couldn't."""
-        link = self._link(key)
-        if link is None or link.running:
-            return None
-        try:
-            link.start()
-        except RuntimeError as e:
-            if key == "wfb":
-                self.link_error = str(e)
-                return f"Wi-Fi link not started: {e}. (Packets sent to UDP port {self.rx.port} by other means still show.)"
-            self.rfd_error = str(e)
-            return f"900 MHz link not started: {e}"
-        if key == "wfb":
-            self.link_error = ""
-        else:
-            self.rfd_error = ""
-        return None
-
     def toggle_link(self) -> None:
-        """Start the links (both, with --rfd), or stop them if any is running."""
-        if self.links_running():
-            for link in (self.wfb, self.rfd):
-                if link is not None and link.running:
-                    link.stop()
+        if self.wfb.running:
+            self.wfb.stop()
         else:
-            msgs = [m for m in (self._start_link(k) for k in self.links) if m]
-            if msgs:
-                self.statusBar().showMessage(" ".join(msgs))
-        self._show_link_state()
-
-    def set_link(self, key: str, on: bool) -> None:
-        """Turn one link on or off, leaving the other as it is."""
-        if on:
-            msg = self._start_link(key)
-            if msg:
-                self.statusBar().showMessage(msg)
-        else:
-            link = self._link(key)
-            if link is not None and link.running:
-                link.stop()
+            try:
+                self.wfb.start()
+                self.link_error = ""
+            except RuntimeError as e:
+                self.link_error = str(e)
+                self.statusBar().showMessage(f"Radio link not started: {e}. (Packets sent to UDP port "
+                                             f"{self.rx.port} by other means still show.)")
+        self.link_b.setText("Stop link" if self.wfb.running else "Start link")
         self._show_link_state()
 
     def surveying(self) -> bool:
         return self.survey_w is not None and self.survey_w.runner.running
 
     def _show_link_state(self) -> None:
-        parts = []
-        if self.wfb is not None and self.wfb.running:
-            ch = " (channel survey running)" if self.surveying() else \
-                f", channel {channel_label(self.rx_channel)}" if self.rx_channel else ""
-            parts.append(f"wfb_rx on {find_adapter()}, radio port {self.radio_port}{ch}")
-        if self.rfd is not None and self.rfd.running:
-            parts.append(f"900 MHz on {self.rfd.device}")
-        self.link_state.setText("; ".join(parts) or "link stopped")
-        self.link_b.setText("Stop link" if self.links_running() else "Start link")
-        for k, c in self.link_checks.items():  # what is really running (a link can fail to start)
-            c.blockSignals(True)
-            c.setChecked(self._link(k).running)
-            c.blockSignals(False)
+        ch = " (channel survey running)" if self.surveying() else \
+            f", channel {channel_label(self.rx_channel)}" if self.rx_channel else ""
+        self.link_state.setText(f"wfb_rx on {find_adapter()}, radio port {self.radio_port}{ch}" if self.wfb.running
+                                else "link stopped")
 
     def _read_rx_channel(self) -> None:
         self.rx_channel = iface_channel(find_adapter())
@@ -797,8 +564,6 @@ class FieldTest(QMainWindow):
             d = Path(self.out_dir.text())
             d.mkdir(parents=True, exist_ok=True)
             self.recorder = UnitRecorder(str(d), self.unit)
-            if self.rfd_rx is not None:
-                self.rfd_recorder = UnitRecorder(str(d / "rfd"), self.unit)  # rfd/unit<U>/stream-*.wav
             path = metrics_path(d)
             new = not path.exists()
             self.metrics_f = open(path, "a", newline="")
@@ -810,23 +575,13 @@ class FieldTest(QMainWindow):
             for f in (self.metrics_f, self.status_f):
                 if f:
                     f.close()
-            for r in (self.recorder, self.rfd_recorder):
-                if r:
-                    r.close()
-            self.recorder = self.rfd_recorder = self.metrics_f = self.metrics_w = self.status_f = None
+            if self.recorder:
+                self.recorder.close()
+            self.recorder = self.metrics_f = self.metrics_w = self.status_f = None
             self.statusBar().showMessage("Recording stopped")
 
     def toggle_listen(self, on: bool) -> None:
         if not on and self.player:
-            self.player.close()
-            self.player = None
-
-    def set_source(self, key: str) -> None:
-        """Play the other link's stream (its own sample rate: start the player afresh)."""
-        if key == self.source or key is None:
-            return
-        self.source = key
-        if self.player:
             self.player.close()
             self.player = None
 
@@ -875,23 +630,6 @@ class FieldTest(QMainWindow):
         self.runner.run("channel", [script, "--channel", ch, "--hosts", self.host],
                         ("laptop", lambda: as_root([script, "--channel", ch])))
 
-    def set_rfd(self) -> None:
-        if self.rfd is None or not self.rfd.running:
-            self.cmd_msg.setText("900 MHz: start the link first")
-            return
-        settings = {2: int(self.rfd_air.currentData()), 4: self.rfd_power.value()}
-        rt, at = set_commands(settings, remote=True, local=True)
-        self.cmd_msg.setText("900 MHz: setting the buoy's modem over the radio, then the laptop's…")
-        # if the buoy's modem doesn't answer, the laptop's is left alone (they would stop hearing each other)
-        self.runner.call("900 MHz", lambda: self.rfd.at(at, remote_first=rt))
-
-    def read_rfd(self) -> None:
-        if self.rfd is None or not self.rfd.running:
-            self.cmd_msg.setText("900 MHz: start the link first")
-            return
-        self.cmd_msg.setText("900 MHz: reading both modems' settings…")
-        self.runner.call("900 MHz settings", lambda: rfd_settings_text(self.rfd.at(["ATI5"], remote_first=["RTI5"])))
-
     def _command_done(self, tag: str, text: str) -> None:
         self.cmd_msg.setText(f"{tag}: {text}")
         if tag == "channel":
@@ -899,57 +637,41 @@ class FieldTest(QMainWindow):
 
     # --- data ------------------------------------------------------------------------
 
-    def _receivers(self) -> list[tuple[str, Receiver]]:
-        return [("wfb", self.rx)] + ([("rfd", self.rfd_rx)] if self.rfd_rx is not None else [])
-
     def _drain(self) -> None:
-        for name, rx in self._receivers():
-            n = 0
-            while n < 500:
-                try:
-                    b = rx.blocks.get_nowait()
-                except queue.Empty:
-                    break
-                n += 1
-                if b.unit != self.unit:
-                    continue
-                if b.valid:
-                    if name == "wfb":
-                        self.packet_s = b.samples.size / b.fs
-                    else:
-                        self.packet_s_rfd, self.fs_rfd = b.samples.size / b.fs, b.fs
-                rec = self.recorder if name == "wfb" else self.rfd_recorder
-                if rec:
-                    rec.write(b)
-                if name in self.playouts:
-                    self.playouts[name].put(b)
-        now = time.time()
-        for name, playout in self.playouts.items():
-            for b in playout.get(now):
-                self.waterfalls[name].push(b.samples, b.valid, b.fs)
-                if name == self.source and self.listen.isChecked() and b.valid:  # gaps: the player already played silence
-                    if self.player is None:
-                        self.player = Player(DEFAULT_PLAY_CMD, int(round(b.fs)))
-                    if not self.player.write(b.samples):
-                        self.listen.setChecked(False)
-                        self.statusBar().showMessage(f"Listen: the audio player exited ({DEFAULT_PLAY_CMD.split()[0]})")
-        for name, rx in self._receivers():
-            while not rx.statuses.empty():
-                u, st, t = rx.statuses.get()
-                if self.status_f and u == self.unit:
-                    # the same status packet can come over both links: "via" tells them apart
-                    self.status_f.write(json.dumps({"arrival": round(t, 3), "unit": u, "via": name, **st}) + "\n")
-                    self.status_f.flush()
-        fmax, contrast = float(self.fmax.currentData()), self.contrast.value()
-        for name, wf in self.waterfalls.items():
-            res = wf.image(fmax, contrast)
-            if res is None:
+        n = 0
+        while n < 500:
+            try:
+                b = self.rx.blocks.get_nowait()
+            except queue.Empty:
+                break
+            n += 1
+            if b.unit != self.unit:
                 continue
+            if b.valid:
+                self.packet_s = b.samples.size / b.fs
+            if self.recorder:
+                self.recorder.write(b)
+            self.playout.put(b)
+        for b in self.playout.get(time.time()):
+            self.waterfall.push(b.samples, b.valid, b.fs)
+            if self.listen.isChecked() and b.valid:  # gaps: the player already played silence
+                if self.player is None:
+                    self.player = Player(DEFAULT_PLAY_CMD, int(round(b.fs)))
+                if not self.player.write(b.samples):
+                    self.listen.setChecked(False)
+                    self.statusBar().showMessage(f"Listen: the audio player exited ({DEFAULT_PLAY_CMD.split()[0]})")
+        while not self.rx.statuses.empty():
+            u, st, t = self.rx.statuses.get()
+            if self.status_f and u == self.unit:
+                self.status_f.write(json.dumps({"arrival": round(t, 3), "unit": u, **st}) + "\n")
+                self.status_f.flush()
+        res = self.waterfall.image(float(self.fmax.currentData()), self.contrast.value())
+        if res is not None:
             img, ftop = res
-            self.imgs[name].setImage(img, autoLevels=False, levels=(0, contrast))
-            self.imgs[name].setRect(QRectF(-wf.span, 0, wf.span, ftop))
-            self.specs[name].setXRange(-wf.span, 0, padding=0)
-            self.specs[name].setYRange(0, fmax, padding=0)   # the same scale for both links
+            self.img.setImage(img, autoLevels=False, levels=(0, self.contrast.value()))
+            self.img.setRect(QRectF(-self.waterfall.span, 0, self.waterfall.span, ftop))
+            self.spec.setXRange(-self.waterfall.span, 0, padding=0)
+            self.spec.setYRange(0, ftop, padding=0)
 
     def _set(self, key: str, text: str, colour: str | None = None) -> None:
         lab = self.labels[key]
@@ -966,10 +688,8 @@ class FieldTest(QMainWindow):
         row = {"time": round(now, 3), "dt": round(dt, 3), "rx_channel": self.rx_channel}
 
         # radio link
-        secs = self.wfb.since(since) if self.wfb is not None else []
-        if self.wfb is None:
-            self._set("rssi", "Wi-Fi link off (--no-wfb)", "dim")
-        elif secs:
+        secs = self.wfb.since(since)
+        if secs:
             frames = sum(s.frames for s in secs)
             frags, frags_lost = sum(s.frags for s in secs), sum(s.frags_lost for s in secs)
             fec, lost = sum(s.fec_recovered for s in secs), sum(s.lost for s in secs)
@@ -1006,14 +726,32 @@ class FieldTest(QMainWindow):
             msg = self.wfb.lines[-1] if self.wfb.lines else (self.link_error or "link stopped")
             self._set("rssi", msg, "bad" if self.link_error or self.wfb.lines else "dim")
 
-        # audio streams
-        self._stream_tick("wfb", self.rx, "", self.packet_s, row, dt)
-        if self.rfd_rx is not None:
-            self._stream_tick("rfd", self.rfd_rx, "rfd_", self.packet_s_rfd, row, dt)
-            self._rfd_tick(row, since, dt)
+        # audio stream
+        stats = self.rx.stats().get(self.unit)
+        if stats is not None:
+            p = self.prev_stats
+            rec = stats.received - (p.received if p else 0)
+            lost = stats.lost - (p.lost if p else 0)
+            test = stats.test - (p.test if p else 0)
+            late = stats.late - (p.late if p else 0)
+            loss = 100 * lost / max(1, rec + lost) if (rec + lost) else None
+            lat = sorted(stats.latency[-max(1, rec):]) if stats.latency and rec else []
+            med = 1e3 * lat[len(lat) // 2] if lat else None
+            row.update(pkts=rec, lost=lost, stream_loss_pct=loss, latency_ms=med, test_pkts=test, late=late)
+            self._set("late", f"{late} (arrived after their gap was filled)" if late else "0", "warn" if late else None)
+            # averaged over 8 s: with big FEC blocks the audio comes in bursts (wfb_tx holds it while it
+            # paces out recovery packets), so a single second can be empty on a healthy link
+            self.pkt_hist.append((dt, rec))
+            rate = sum(n for _, n in self.pkt_hist) / sum(d for d, _ in self.pkt_hist)
+            expect = 1 / self.packet_s if self.packet_s else 25.0
+            self._set("pkts", f"{rate:.0f}/s over {sum(d for d, _ in self.pkt_hist):.0f} s (expect {expect:.0f})",
+                      "ok" if rate > 0.9 * expect else "warn" if rate else "bad")
+            self._set("loss", f"{loss:.1f}%" if loss is not None else "-", None if loss is None else "ok" if loss < 1 else "warn" if loss < 10 else "bad")
+            self._set("latency", f"{med:.0f} ms (laptop clock)" if med is not None else "-")
+            self.prev_stats = stats
 
-        # status from the buoy: the latest, over whichever link brought it
-        st, at = max((rx.status.get(self.unit, (None, 0.0)) for _, rx in self._receivers()), key=lambda v: v[1])
+        # status from the buoy
+        st, at = self.rx.status.get(self.unit, (None, None))
         if st:
             age = now - at
             self._set("statusage", f"{age:.0f} s ago", "ok" if age < 12 else "bad")
@@ -1069,24 +807,11 @@ class FieldTest(QMainWindow):
                 self._set("radio", "not reported (update the buoy: ./push.sh)", "dim")
             test_ = st.get("test")
             self._set("test", f"{test_['call']} ({row.get('test_pkts', 0) / dt:.0f} pkts/s)" if test_ else "off")
-            if self.rfd is not None:
-                b = st.get("rfd")
-                if b:
-                    row.update(rfd_buoy_txbuf=b.get("txbuf"), rfd_buoy_drops=b.get("drops"), rfd_buoy_queue=b.get("queue"))
-                    per_s = b.get("drops", 0) / max(1, b.get("secs", 5))
-                    buf = f", modem buffer {b['txbuf']}% free" if b.get("txbuf") is not None else ""
-                    self._set("rfd_buoy", f"{per_s:.1f} dropped/s (link too slow), {b.get('queue', 0)} waiting{buf}"
-                              if per_s else f"keeping up, {b.get('queue', 0)} waiting{buf}",
-                              "bad" if per_s >= 1 else "warn" if per_s else "ok")
-                else:
-                    self._set("rfd_buoy", "not reported (bridge not running on the buoy? push.sh --rfd)", "dim")
         else:
             self._set("statusage", "no status yet", "bad")
 
         # history and plots
         self.rows.append(row)
-        if len(self.links) == 2:
-            self._compare(now)
         self._plot(now)
         if self.metrics_f:
             if self.metrics_w is None:
@@ -1095,77 +820,6 @@ class FieldTest(QMainWindow):
                     self.metrics_w.writeheader()
             self.metrics_w.writerow(row)
             self.metrics_f.flush()
-
-    def _stream_tick(self, name: str, rx: Receiver, prefix: str, packet_s: float | None, row: dict, dt: float) -> None:
-        """Packets, loss, late packets and latency of one link's audio stream: labels and metrics."""
-        r = self.streams[name].update(rx.stats().get(self.unit), dt)
-        if r is None:
-            return
-        row.update({prefix + k: r[k] for k in ("pkts", "lost", "stream_loss_pct", "latency_ms", "late")})
-        if not prefix:
-            row["test_pkts"] = r["test_pkts"]
-        late, loss, med = r["late"], r["stream_loss_pct"], r["latency_ms"]
-        self._set(prefix + "late", f"{late} (arrived after their gap was filled)" if late else "0", "warn" if late else None)
-        expect = 1 / packet_s if packet_s else 25.0
-        self._set(prefix + "pkts", f"{r['rate']:.0f}/s over {r['span']:.0f} s (expect {expect:.0f})",
-                  "ok" if r["rate"] > 0.9 * expect else "warn" if r["rate"] else "bad")
-        self._set(prefix + "loss", f"{loss:.1f}%" if loss is not None else "-",
-                  None if loss is None else "ok" if loss < 1 else "warn" if loss < 10 else "bad")
-        self._set(prefix + "latency", f"{med:.0f} ms (laptop clock)" if med is not None else "-")
-
-    def _compare(self, now: float) -> None:
-        """The side-by-side panel: each link over the last minute."""
-        rows = [r for r in self.rows if r["time"] > now - 60]
-        for key, prefix in (("wfb", ""), ("rfd", "rfd_")):
-            s = link_summary(rows, prefix)
-            fmt = lambda v, f: f.format(v) if v is not None else "-"
-            loss = s["loss"]
-            self._set(f"cmp_{key}_loss", fmt(loss, "{:.1f}%"),
-                      None if loss is None else "ok" if loss < 1 else "warn" if loss < 10 else "bad")
-            self._set(f"cmp_{key}_rate", fmt(s["rate"], "{:.0f}"))
-            self._set(f"cmp_{key}_latency", fmt(s["latency"], "{:.0f} ms"))
-            self._set(f"cmp_{key}_signal", fmt(s["signal"], "{:.0f} dBm"))
-            self._set(f"cmp_{key}_margin", fmt(s["margin"], "{:.0f} dB"))
-
-    def _rfd_tick(self, row: dict, since: float, dt: float) -> None:
-        """The 900 MHz link from the laptop's end: its modem's RADIO_STATUS and the bridge's counters."""
-        if self.fs_rfd:
-            row["rfd_rate"] = round(self.fs_rfd)
-        secs = self.rfd.since(since)
-        if not secs:
-            if self.rfd.running:
-                self._set("rfd_serial", "no report from the bridge", "warn")
-            else:
-                msg = self.rfd.lines[-1] if self.rfd.lines else (self.rfd_error or "link stopped")
-                self._set("rfd_rssi", msg, "bad" if self.rfd_error or self.rfd.lines else "dim")
-            return
-        tot = lambda k: sum(getattr(s, k) for s in secs)
-        crc, lost = tot("crc_err"), tot("incomplete") + tot("missing")
-        row.update(rfd_bytes=tot("bytes_in"), rfd_crc_err=crc, rfd_incomplete=tot("incomplete"),
-                   rfd_missing=tot("missing"))
-        self._set("rfd_serial", f"{tot('bytes_in') / dt / 1000:.1f} kB/s in, {tot('datagrams') / dt:.0f} datagrams/s; "
-                                f"{crc} bad frames, {lost} datagrams lost",
-                  "ok" if not crc and not lost else "warn" if lost < 3 else "bad")
-        r = next((s.radio for s in reversed(secs) if s.radio), None)
-        if r is None:
-            age = secs[-1].radio_age
-            self._set("rfd_rssi", "no RADIO_STATUS from the modem yet (MAVLink framing on? tdoa-rfd set --preset drifter)"
-                      if age is None else f"no report from the modem for {age:.0f} s", "warn")
-            return
-        rs, ns = rssi_dbm(r["rssi"], self.rfd.rssi_in_dbm), rssi_dbm(r["noise"], self.rfd.rssi_in_dbm)
-        rrs, rns = rssi_dbm(r["remrssi"], self.rfd.rssi_in_dbm), rssi_dbm(r["remnoise"], self.rfd.rssi_in_dbm)
-        row.update(rfd_rssi=rs, rfd_noise=ns, rfd_remrssi=rrs, rfd_remnoise=rns, rfd_txbuf=r["txbuf"])
-        margin = rs - ns
-        self._set("rfd_rssi", f"{rs:.0f} dBm, noise {ns:.0f} dBm ({margin:.0f} dB above it)",
-                  "ok" if margin > 20 else "warn" if margin > 10 else "bad")
-        self._set("rfd_rem", f"{rrs:.0f} dBm, noise {rns:.0f} dBm (the buoy hearing this end)")
-        p = self.rfd_radio_prev
-        self.rfd_radio_prev = r
-        if p is not None:
-            errs, fixed = u16_delta(r["rxerrors"], p["rxerrors"]), u16_delta(r["fixed"], p["fixed"])
-            row.update(rfd_rxerrors=errs, rfd_fixed=fixed)
-            self._set("rfd_err", f"{errs / dt:.1f}/s received in error, {fixed / dt:.1f}/s corrected",
-                      "ok" if errs == 0 else "warn" if errs < 5 * dt else "bad")
 
     def _plot(self, now: float) -> None:
         span = float(self.window_s.currentData())
@@ -1189,18 +843,7 @@ class FieldTest(QMainWindow):
                 pts["rssi_dist_24" if ch <= 14 else "rssi_dist_5"].append((r["distance_m"], r["rssi"]))
         for key, p in pts.items():
             self.curves[key].setData([x for x, _ in p], [y for _, y in p])
-        if "rfd_rssi" in self.curves:
-            for key, field_ in (("rfd_rssi", "rfd_rssi"), ("rfd_noise", "rfd_noise"),
-                                ("rfd_stream_loss", "rfd_stream_loss_pct")):
-                self.curves[key].setData(t, col(field_), connect="finite")
-            self.curves["rfd_margin"].setData(t, col("rfd_rssi") - col("rfd_noise"), connect="finite")
-            self.curves["rfd_rxerrors"].setData(t, col("rfd_rxerrors") / dt, connect="finite")
-            self.curves["rfd_pps"].setData(t, col("rfd_pkts") / dt, connect="finite")
-            self.curves["rfd_latency"].setData(t, col("rfd_latency_ms") / 1e3, connect="finite")
-            p9 = [(r["distance_m"], r["rfd_rssi"]) for r in self.rows
-                  if r.get("distance_m") is not None and r.get("rfd_rssi") is not None]
-            self.curves["rssi_dist_900"].setData([x for x, _ in p9], [y for _, y in p9])
-        losses = np.concatenate([col("raw_loss_pct"), col("stream_loss_pct"), col("rfd_stream_loss_pct")])
+        losses = np.concatenate([col("raw_loss_pct"), col("stream_loss_pct")])
         top = np.nanmax(losses) if np.isfinite(losses).any() else 0
         self.plots["loss"].setYRange(0, max(5.0, 1.1 * top), padding=0)  # 0-5 % at least, never negative
         self.plots["rssi"].setXRange(now - span, now, padding=0)
@@ -1208,9 +851,7 @@ class FieldTest(QMainWindow):
     def closeEvent(self, e) -> None:
         self.fast.stop()
         self.slow.stop()
-        for link in (self.wfb, self.rfd):
-            if link is not None:
-                link.stop()
+        self.wfb.stop()
         if self.survey_w:
             self.survey_w.close()  # stops a running survey, which retunes back
         if self.record.isChecked():
@@ -1218,8 +859,6 @@ class FieldTest(QMainWindow):
         if self.player:
             self.player.close()
         self.rx.stop()
-        if self.rfd_rx is not None:
-            self.rfd_rx.stop()
         super().closeEvent(e)
 
 
@@ -1233,24 +872,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--key", default=str(Path.home() / ".config/drifter/wfb/gs.key"))
     ap.add_argument("--ref", default="", metavar="LAT,LON",
                     help="measure distance from here when the laptop has no GPS (can be changed in the window)")
-    ap.add_argument("--rfd", metavar="DEVICE", help="also run the 900 MHz link through the RFD900x modem here "
-                    "(src/install-rfd.sh --boat names it /dev/rfd900)")
-    ap.add_argument("--rfd-udp-port", type=int, default=5610)
-    ap.add_argument("--rfd-baud", type=int, default=230400, help="the modem's serial speed (S1)")
-    ap.add_argument("--rfd-latency", type=float, default=2.0,
-                    help="how long to wait for a missing 900 MHz packet before filling its gap (s)")
-    ap.add_argument("--no-wfb", action="store_true", help="the 900 MHz link only (needs --rfd)")
     a = ap.parse_args(argv)
-    if a.no_wfb and not a.rfd:
-        ap.error("--no-wfb needs --rfd")
     if a.ref and parse_latlon(a.ref) is None:
         ap.error("--ref must be LAT,LON in degrees")
     unit = a.unit or (a.host[len("drifter"):].lstrip("-_") if a.host.startswith("drifter") else a.host)
     port = a.port if a.port is not None else (int(unit) if unit.isdigit() else 0)
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
     app = QApplication(sys.argv[:1])
-    w = FieldTest(a.host, port, unit, a.udp_port, a.key, a.ref, rfd=a.rfd, rfd_udp_port=a.rfd_udp_port,
-                  rfd_baud=a.rfd_baud, wfb=not a.no_wfb, rfd_latency=a.rfd_latency)
+    w = FieldTest(a.host, port, unit, a.udp_port, a.key, a.ref)
     avail = app.primaryScreen().availableGeometry()
     w.resize(min(1800, avail.width()), min(980, avail.height() - 40))  # leave room for the title bar
     w.show()

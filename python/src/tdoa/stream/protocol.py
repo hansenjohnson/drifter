@@ -1,4 +1,4 @@
-"""Wire formats for live streaming. Standard library and numpy only; little-endian; versioned.
+"""Wire formats for live streaming. Standard library only; little-endian; versioned.
 
 Tap datagram (recorder.py -> stream_tx, over loopback UDP): one per ALSA read, carrying the frames
 exactly as written to the wav plus the matching .tim timestamp, so stream_tx can do anything the
@@ -6,7 +6,6 @@ offline tools can (including PPS edges on channel 2).
 
 Audio packet (stream_tx -> boat): a short run of decimated hydrophone samples with the GPS time of
 its first sample, so packets from different buoys can be placed on a common time axis for TDOA.
-The samples are 16-bit PCM, or IMA ADPCM at 4 or 5 bits a sample for slow links like the 900 MHz modem.
 
 Status packet (stream_tx -> boat): JSON health/position summary, every few seconds.
 
@@ -19,10 +18,6 @@ import json
 import struct
 from dataclasses import dataclass
 
-import numpy as np
-
-from . import adpcm
-
 VERSION = 1
 MAX_DATAGRAM = 1400
 
@@ -32,9 +27,6 @@ TIMING_SYSTEM = 1   # Pi system clock, not (yet) locked to the GPS PPS
 TIMING_GPS = 2      # kernel capture timestamps with chrony locked to PPS (~10-20 us)
 
 CODEC_S16 = 0       # 16-bit little-endian PCM, mono
-CODEC_ADPCM = 1     # IMA ADPCM, 4 bits a sample, each packet decodable on its own (adpcm.py)
-CODEC_ADPCM5 = 2    # the same at 5 bits a sample (adpcm.encode5)
-CODECS = {"s16": CODEC_S16, "adpcm": CODEC_ADPCM, "adpcm5": CODEC_ADPCM5}
 
 # Audio packet flags
 FLAG_TEST = 1       # a synthetic test call (tdoa.stream.testcalls) is mixed into these samples
@@ -119,40 +111,7 @@ class AudioPacket:
 
     @property
     def n(self) -> int:
-        if self.codec == CODEC_S16:
-            return len(self.payload) // 2
-        if self.codec == CODEC_ADPCM:
-            return adpcm.n_samples(len(self.payload))
-        if self.codec == CODEC_ADPCM5:
-            return adpcm.n_samples5(self.payload)
-        return 0
-
-    def samples(self) -> np.ndarray:
-        """The audio as float32 in [-1, 1)."""
-        if self.codec == CODEC_ADPCM:
-            x = adpcm.decode(self.payload)
-        elif self.codec == CODEC_ADPCM5:
-            x = adpcm.decode5(self.payload)
-        else:
-            x = np.frombuffer(self.payload, dtype="<i2")
-        return x.astype(np.float32) / 32768.0
-
-
-def encode_samples(pcm: np.ndarray, codec: int) -> bytes:
-    """int16 samples -> payload in this codec."""
-    if codec == CODEC_ADPCM:
-        return adpcm.encode(pcm)
-    if codec == CODEC_ADPCM5:
-        return adpcm.encode5(pcm)
-    return np.asarray(pcm, dtype="<i2").tobytes()
-
-
-def payload_size(n: int, codec: int) -> int:
-    if codec == CODEC_ADPCM:
-        return adpcm.payload_size(n)
-    if codec == CODEC_ADPCM5:
-        return adpcm.payload_size5(n)
-    return 2 * n
+        return len(self.payload) // 2 if self.codec == CODEC_S16 else 0
 
 
 @dataclass
@@ -183,9 +142,7 @@ def parse(d: bytes) -> AudioPacket | StatusPacket | None:
     if d[:4] == AUDIO_MAGIC and len(d) >= AUDIO_HEADER.size:
         (_, ver, timing, codec, flags, unit, seq, session, idx, t_first, fs, n, fn, fif) = AUDIO_HEADER.unpack_from(d)
         payload = d[AUDIO_HEADER.size:]
-        if ver != VERSION or codec not in CODECS.values() or len(payload) != payload_size(n, codec) \
-                or (codec == CODEC_ADPCM and n % 2) \
-                or (codec == CODEC_ADPCM5 and adpcm.n_samples5(payload) != n):
+        if ver != VERSION or (codec == CODEC_S16 and len(payload) != 2 * n):
             return None
         return AudioPacket(_unit_str(unit), seq, session, idx, t_first, fs, timing, fn, fif, payload, codec, flags)
     if d[:4] == STATUS_MAGIC and len(d) >= STATUS_HEADER.size:

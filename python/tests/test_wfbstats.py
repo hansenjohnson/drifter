@@ -65,26 +65,6 @@ def test_session_sets_fec_and_ant_sets_mcs():
     assert s.fec == (100, 200) and s.mcs == 0
 
 
-def test_fieldtest_link_summary_and_slow_stream_axis():
-    pytest.importorskip("pyqtgraph")
-    from tdoa.gui.fieldtest import Waterfall, link_summary
-    rows = [{"dt": 1.0, "pkts": 24, "lost": 1, "latency_ms": 200.0, "rssi": -60, "snr": 30,
-             "rfd_pkts": 20, "rfd_lost": 5, "rfd_latency_ms": 900.0, "rfd_rssi": -49, "rfd_noise": -130},
-            {"dt": 1.0, "pkts": 25, "lost": 0, "latency_ms": 400.0, "rssi": -62, "snr": 28,
-             "rfd_pkts": 25, "rfd_lost": 0, "rfd_latency_ms": 300.0, "rfd_rssi": -50, "rfd_noise": -128}]
-    w = link_summary(rows)
-    assert w["loss"] == pytest.approx(2.0) and w["rate"] == pytest.approx(24.5) and w["latency"] == 400.0
-    assert w["signal"] == -62 and w["margin"] == 28
-    r = link_summary(rows, "rfd_")
-    assert r["loss"] == pytest.approx(10.0) and r["signal"] == -50 and r["margin"] == 78
-    assert link_summary([])["loss"] is None and link_summary([], "rfd_")["margin"] is None
-    # a 4410 Hz stream asked for 4 kHz stops at its Nyquist frequency
-    wf = Waterfall(span=2)
-    wf.push(np.zeros(4410), True, 4410.0)
-    img, ftop = wf.image(4000.0, 30.0)
-    assert img.shape[0] == 513 and ftop == pytest.approx(513 * 4410 / 1024)
-
-
 def test_fieldtest_radio_settings(tmp_path):
     pytest.importorskip("PySide6.QtWidgets")
     from tdoa.gui.fieldtest import radio_text, rx_block_timeout_ms
@@ -174,23 +154,3 @@ def test_playout_releases_blocks_evenly_after_the_delay():
     p.delay = 0
     p.put(blk(10.0, 30.0))
     assert len(p.get(0.0)) == 1                            # 0 = straight through
-
-
-def test_fieldtest_rfd_helpers():
-    pytest.importorskip("PySide6.QtWidgets")
-    from tdoa.gui.fieldtest import METRICS_FIELDS, StreamStats, rfd_settings_text, u16_delta
-    from tdoa.stream.rx import UnitStats
-
-    t = ("RTI5: S0:FORMAT=27\nS2:AIR_SPEED=224\nS3:NETID=25\nS4:TXPOWER=20\nS6:MAVLINK=2\n"
-         "ATI5: S0:FORMAT=27\nS2:AIR_SPEED=64\nS3:NETID=25\nS4:TXPOWER=30\nS6:MAVLINK=1")
-    assert rfd_settings_text(t) == ("buoy: air_speed 224, txpower 20, netid 25, mavlink 2; "
-                                    "laptop: air_speed 64, txpower 30, netid 25, mavlink 1")
-    assert rfd_settings_text("RTI5: (no answer from the other modem)").startswith("buoy: no answer")
-    assert u16_delta(5, 65534) == 7 and u16_delta(5, None) is None
-    s = StreamStats()
-    first = s.update(UnitStats(received=25, lost=0, latency=[0.05] * 25), 1.0)
-    second = s.update(UnitStats(received=45, lost=5, late=1, latency=[0.05] * 25 + [0.2] * 20), 1.0)
-    assert first["pkts"] == 25 and second["pkts"] == 20 and second["lost"] == 5 and second["late"] == 1
-    assert second["stream_loss_pct"] == 20.0 and second["latency_ms"] == 200.0 and second["rate"] == 22.5
-    assert s.update(None, 1.0) is None
-    assert len(set(METRICS_FIELDS)) == len(METRICS_FIELDS)

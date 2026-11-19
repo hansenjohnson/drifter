@@ -10,12 +10,6 @@ Reads recorder.py's tap (--tap), low-passes and decimates channel 1 (the hydroph
 and sends packets of --frame-ms with the GPS time of their first sample (see protocol.py), plus a
 status packet every --status-interval seconds. With wfb-ng the destination is wfb_tx's local input
 (the default, 127.0.0.1:5600); for tests over ordinary Wi-Fi it is the laptop.
-
-A destination can have its own sample rate, codec and packet length, for a slower link:
---dest 127.0.0.1:5610@4410,adpcm,80ms sends the 900 MHz bridge (tdoa.stream.rfd) audio at 4410 Hz in
-IMA ADPCM (4 bits a sample) in 80 ms packets, while the other destinations get --rate in 16-bit PCM
-in --frame-ms packets. Each combination is a separate stream (its own packet numbers); status packets
-go to every destination.
 """
 
 from __future__ import annotations
@@ -37,31 +31,6 @@ from . import testcalls
 from .clock import ALSA_TS_LATENCY_S, CaptureClock
 from .dsp import Decimator
 from .testcalls import TestSchedule
-
-
-StreamKey = tuple[int, int, float]   # sample rate, codec, packet length (ms)
-
-
-def parse_dests(specs: list[str] | None, rate: int, frame_ms: float = 40.0,
-                codec: int = P.CODEC_S16) -> dict[StreamKey, list[tuple[str, int]]]:
-    """{(sample rate, codec, frame ms): [(host, port)]} from --dest values (default 127.0.0.1:5600):
-    HOST:PORT, then optionally @ and comma-separated options: a sample rate (4410), a codec
-    (s16, adpcm) and a packet length (80ms), each defaulting to rate, codec and frame_ms."""
-    out: dict[StreamKey, list[tuple[str, int]]] = {}
-    for spec in specs or ["127.0.0.1:5600"]:
-        addr, _, opts = spec.partition("@")
-        r, c, f = rate, codec, frame_ms
-        for o in filter(None, (o.strip().lower() for o in opts.split(","))):
-            if o in P.CODECS:
-                c = P.CODECS[o]
-            elif o.endswith("ms"):
-                f = float(o[:-2])
-            elif o.isdigit():
-                r = int(o)
-            else:
-                raise ValueError(f"--dest {spec}: {o!r} is not a rate, codec ({', '.join(P.CODECS)}) or NNms")
-        out.setdefault((r, c, f), []).append(P.parse_addr(addr))
-    return out
 
 
 def default_unit() -> str:
@@ -90,12 +59,10 @@ class Streamer:
     def __init__(self, unit: str | None = None, out_rate: int = 8820, frame_ms: float = 20.0,
                  timing: Callable[[], int] = lambda: P.TIMING_GPS, batch: int = 4096,
                  testcall: TestSchedule | None = None,
-                 position: Callable[[], tuple[float, float] | None] = lambda: None,
-                 codec: int = P.CODEC_S16):
+                 position: Callable[[], tuple[float, float] | None] = lambda: None):
         self.unit = unit
         self.out_rate = out_rate
         self.frame_ms = frame_ms
-        self.codec = codec
         self.batch = batch
         self.timing = timing          # quality of the system clock right now (from chrony)
         self.seq = 0
@@ -115,9 +82,7 @@ class Streamer:
             raise ValueError(f"stream rate {self.out_rate} must divide the capture rate {c.rate}")
         self.factor = c.rate // self.out_rate
         self.frame_n = max(1, int(round(self.frame_ms * 1e-3 * self.out_rate)))
-        if self.codec == P.CODEC_ADPCM:
-            self.frame_n += self.frame_n % 2  # ADPCM packs two samples a byte
-        if P.AUDIO_HEADER.size + P.payload_size(self.frame_n, self.codec) > P.MAX_DATAGRAM:
+        if P.AUDIO_HEADER.size + 2 * self.frame_n > P.MAX_DATAGRAM:
             raise ValueError(f"--frame-ms {self.frame_ms} makes packets larger than {P.MAX_DATAGRAM} bytes")
         if self.sessions:
             self.session = (self.session + 1) & 0xFFFFFFFF
@@ -191,9 +156,8 @@ class Streamer:
                 block = block + inj
                 flags |= P.FLAG_TEST
                 self.test_packets += 1
-        pcm = np.clip(np.round(block * 32768.0), -32768, 32767).astype("<i2")
-        p = P.AudioPacket(self.unit, self.seq, self.session, j, t_first, fs, timing, fn, fif,
-                          P.encode_samples(pcm, self.codec), self.codec, flags)
+        pcm = np.clip(np.round(block * 32768.0), -32768, 32767).astype("<i2").tobytes()
+        p = P.AudioPacket(self.unit, self.seq, self.session, j, t_first, fs, timing, fn, fif, pcm, flags=flags)
         self.seq = (self.seq + 1) & 0xFFFFFFFF
         self.next_index += block.size
         self.packets += 1
@@ -257,9 +221,7 @@ def main(argv: list[str] | None = None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--source", choices=("tap", "test"), default="tap")
     ap.add_argument("--tap", default="127.0.0.1:5700", help="address recorder.py --tap sends to")
-    ap.add_argument("--dest", action="append",
-                    help="HOST:PORT[@OPTS] to send to (repeatable; default 127.0.0.1:5600). OPTS, comma-separated: "
-                         "its own sample rate, codec (s16, adpcm) and packet length, e.g. 127.0.0.1:5610@4410,adpcm,80ms")
+    ap.add_argument("--dest", action="append", help="HOST:PORT to send to (repeatable; default 127.0.0.1:5600)")
     ap.add_argument("--unit", help="unit id (default: from the tap, or the hostname for --source test)")
     ap.add_argument("--rate", type=int, default=8820, help="stream sample rate (must divide 44100)")
     ap.add_argument("--frame-ms", type=float, default=40.0,
@@ -271,8 +233,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--testcall-file", default=testcalls.DEFAULT_FILE,
                     help="test-call schedule to mix into the stream (written by tdoa-testcall)")
     a = ap.parse_args(argv)
-    by_key = parse_dests(a.dest, a.rate, a.frame_ms)
-    dests = [d for ds in by_key.values() for d in ds]
+    dests = [P.parse_addr(d) for d in (a.dest or ["127.0.0.1:5600"])]
     unit = a.unit or (default_unit() if a.source == "test" else None)
 
     stop = threading.Event()
@@ -280,8 +241,8 @@ def main(argv: list[str] | None = None) -> int:
     errors = [0]
     lock = threading.Lock()
 
-    def send(d: bytes, to: list[tuple[str, int]] = dests) -> None:
-        for addr in to:
+    def send(d: bytes) -> None:
+        for addr in dests:
             try:
                 out.sendto(d, addr)
             except OSError:
@@ -300,11 +261,9 @@ def main(argv: list[str] | None = None) -> int:
             return t["lat"], t["lon"]
         return None
 
-    streamers = {k: Streamer(unit, k[0], k[2],
-                             timing=lambda: P.TIMING_GPS if chrony_state["locked"] else P.TIMING_SYSTEM,
-                             position=position, codec=k[1])
-                 for k in by_key}
-    streamer = streamers.get((a.rate, P.CODEC_S16, a.frame_ms)) or next(iter(streamers.values()))  # status reports on it
+    streamer = Streamer(unit, a.rate, a.frame_ms,
+                        timing=lambda: P.TIMING_GPS if chrony_state["locked"] else P.TIMING_SYSTEM,
+                        position=position)
     test_mtime = [None]
 
     def check_testcall() -> None:
@@ -317,12 +276,10 @@ def main(argv: list[str] | None = None) -> int:
             return
         test_mtime[0] = m
         try:
-            tc = testcalls.load_schedule(a.testcall_file)
+            streamer.testcall = testcalls.load_schedule(a.testcall_file)
         except (OSError, ValueError, TypeError) as e:
             print(f"stream_tx: ignoring test-call schedule {a.testcall_file}: {e}", flush=True)
-            tc = None
-        for s in streamers.values():
-            s.testcall = tc
+            streamer.testcall = None
         print(f"stream_tx: test calls {streamer.testcall.describe() if streamer.testcall else 'off'}", flush=True)
 
     def status_loop() -> None:
@@ -337,9 +294,7 @@ def main(argv: list[str] | None = None) -> int:
                 if streamer.sessions and streamer.clock.ready:
                     st["rec"]["rate"] = round(streamer.clock.rate, 4)
             st["tx"] = {"pkts": streamer.packets, "errs": errors[0], "session": streamer.session,
-                        "rate": streamer.out_rate, "src": a.source}
-            if len(streamers) > 1:
-                st["tx"]["rates"] = {str(k[0]): s.packets for k, s in streamers.items()}
+                        "rate": a.rate, "src": a.source}
             tc = streamer.testcall
             if tc is not None:
                 nxt = testcalls.next_start(tc, time.time())
@@ -358,18 +313,15 @@ def main(argv: list[str] | None = None) -> int:
     threading.Thread(target=status_loop, daemon=True, name="status").start()
     source = (tap_source(P.parse_addr(a.tap), stop) if a.source == "tap"
               else synthetic_source(unit, stop))
-    codec_names = {v: k for k, v in P.CODECS.items()}
-    for (r, cod, fms), ds in by_key.items():
-        print(f"stream_tx: {a.source} -> {', '.join(f'{h}:{p}' for h, p in ds)} at {r} Hz, "
-              f"{codec_names[cod]}, {fms:g} ms packets", flush=True)
+    print(f"stream_tx: {a.source} -> {', '.join(f'{h}:{p}' for h, p in dests)} at {a.rate} Hz, "
+          f"{a.frame_ms:g} ms packets", flush=True)
     last_log = last_check = time.time()
     check_testcall()
     try:
         for c in source:
             if c is not None:
-                for k, s in streamers.items():
-                    for p in s.push(c):
-                        send(P.pack_audio(p), by_key[k])
+                for p in streamer.push(c):
+                    send(P.pack_audio(p))
             if time.time() - last_check >= 1:
                 last_check = time.time()
                 check_testcall()
