@@ -1,0 +1,147 @@
+output: /home/devin/Repos/drifter/python/noise_tests/test2_header_wifiBank
+ADC gain was (48, 0); setting input 1 to step 104 (+40.0 dB), input 2 kept at 0
+buoy load state: deploy=active, stream=active, wfb-tx=active, recorder=running
+following /external/drifter/dep_84/001-UNIT2-2026-11-30_145221.wav (44100 Hz, 2 ch, 16 bit)
+t=     5s baseline  rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.7 |  -80.5  peak  -52.8  dc -0.00020
+t=    10s baseline  rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.8 |  -77.2 |  -76.7 |  -80.5  peak  -55.9  dc -0.00011
+t=    15s baseline  rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.1 |  -76.7 |  -80.5  peak  -54.5  dc -0.00006
+t=    20s baseline  rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.2 |  -76.7 |  -80.5  peak  -56.6  dc -0.00008
+t=    25s baseline  rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.1 |  -76.6 |  -80.4  peak  -54.3  dc -0.00004
+t=    30s baseline  rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.1 |  -76.6 |  -80.5  peak  -56.7  dc -0.00001
+t=    35s baseline  rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.0 |  -76.7 |  -80.5  peak  -55.6  dc -0.00002
+t=    40s baseline  rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.3 |  -76.7 |  -80.5  peak  -56.2  dc -0.00002
+t=    45s baseline  rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.7 |  -80.5  peak  -56.4  dc -0.00004
+t=    50s baseline  rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.7 |  -80.5  peak  -56.0  dc -0.00001
+t=    55s baseline  rms  -71.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.0 |  -77.1 |  -76.7 |  -80.5  peak  -55.7  dc -0.00002
+t=    60s baseline  rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -78.1 |  -77.2 |  -76.6 |  -80.5  peak  -56.5  dc -0.00001
+
+======================================================================
+  BASELINE DONE (-68.7 dBFS rms).  PLUG THE XLR IN NOW.
+  Then mark it: touch noise_tests/test2_header_wifiBank/PLUGGED
+======================================================================
+t=    65s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.1 |  -76.7 |  -80.5  peak  -54.4  dc -0.00010
+t=    70s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.2 |  -77.2 |  -76.7 |  -80.5  peak  -55.6  dc +0.00002
+t=    75s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.2 |  -76.7 |  -80.5  peak  -55.5  dc +0.00003
+t=    80s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.1 |  -77.2 |  -76.7 |  -80.5  peak  -56.0  dc +0.00001
+t=    85s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -78.1 |  -77.1 |  -76.7 |  -80.5  peak  -55.8  dc -0.00003
+t=    90s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.7 |  -80.5  peak  -56.3  dc -0.00001
+t=    95s plug      rms  -71.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.0 |  -77.1 |  -76.7 |  -80.5  peak  -53.2  dc -0.00001
+t=   100s plug      rms  -70.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -75.0 |  -77.0 |  -76.6 |  -80.5  peak  -53.0  dc -0.00002
+t=   105s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.1 |  -76.6 |  -80.5  peak  -56.5  dc -0.00002
+t=   110s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.2 |  -76.6 |  -80.5  peak  -55.9  dc -0.00001
+t=   115s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.1 |  -77.1 |  -76.6 |  -80.5  peak  -55.5  dc -0.00004
+t=   120s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.2 |  -77.2 |  -76.7 |  -80.5  peak  -56.0  dc -0.00003
+t=   125s plug      rms  -71.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -76.7 |  -77.2 |  -76.6 |  -80.5  peak  -55.7  dc +0.00000
+t=   130s plug      rms  -71.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -76.7 |  -77.2 |  -76.7 |  -80.5  peak  -53.2  dc -0.00005
+t=   135s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.0 |  -76.7 |  -80.5  peak  -55.2  dc +0.00003
+t=   140s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.3 |  -76.7 |  -80.5  peak  -55.9  dc -0.00002
+t=   145s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.2 |  -76.6 |  -80.5  peak  -55.8  dc -0.00000
+t=   150s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.8 |  -77.3 |  -76.7 |  -80.5  peak  -56.3  dc -0.00000
+t=   155s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.3 |  -76.7 |  -80.5  peak  -56.7  dc -0.00003
+t=   160s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.1 |  -76.6 |  -80.5  peak  -56.8  dc -0.00002
+t=   165s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.3 |  -76.6 |  -80.5  peak  -55.9  dc -0.00002
+t=   170s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.7 |  -80.5  peak  -56.1  dc -0.00004
+t=   175s plug      rms  -71.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -76.3 |  -77.2 |  -76.6 |  -80.5  peak  -52.8  dc -0.00004
+t=   180s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.2 |  -76.7 |  -80.4  peak  -54.3  dc -0.00000
+t=   185s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.6 |  -80.5  peak  -56.2  dc +0.00004
+t=   190s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.2 |  -76.7 |  -80.5  peak  -56.2  dc -0.00004
+t=   195s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.2 |  -76.7 |  -80.5  peak  -54.4  dc -0.00004
+t=   200s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -78.0 |  -77.2 |  -76.6 |  -80.5  peak  -55.1  dc -0.00004
+t=   205s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.3 |  -76.6 |  -80.5  peak  -56.7  dc +0.00006
+t=   210s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.1 |  -76.6 |  -80.5  peak  -57.1  dc -0.00004
+t=   215s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.2 |  -76.7 |  -80.5  peak  -54.9  dc +0.00001
+t=   220s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.4 |  -76.6 |  -80.5  peak  -55.8  dc -0.00000
+t=   225s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.4 |  -76.7 |  -80.5  peak  -57.0  dc -0.00002
+t=   230s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.9 |  -77.3 |  -76.7 |  -80.5  peak  -57.3  dc -0.00003
+following /external/drifter/dep_84/002-UNIT2-2026-11-30_145721.wav (44100 Hz, 2 ch, 16 bit)
+t=   235s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.6 |  -80.5  peak  -56.9  dc -0.00002
+t=   240s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.1 |  -76.6 |  -80.5  peak  -56.5  dc -0.00000
+t=   245s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.6 |  -80.5  peak  -57.6  dc +0.00000
+t=   250s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.1 |  -76.6 |  -80.5  peak  -55.9  dc -0.00002
+t=   255s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.7 |  -80.5  peak  -55.8  dc -0.00003
+t=   260s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.1 |  -77.2 |  -76.7 |  -80.5  peak  -55.0  dc -0.00001
+t=   265s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.7 |  -80.5  peak  -56.0  dc -0.00003
+t=   270s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.1 |  -77.2 |  -76.7 |  -80.5  peak  -55.0  dc +0.00001
+t=   275s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.2 |  -76.6 |  -80.5  peak  -56.4  dc -0.00001
+t=   280s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.9 |  -77.2 |  -76.6 |  -80.5  peak  -55.5  dc -0.00004
+t=   285s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.2 |  -76.7 |  -80.5  peak  -56.0  dc +0.00003
+t=   290s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.7 |  -80.5  peak  -56.7  dc -0.00003
+t=   295s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.3 |  -76.6 |  -80.5  peak  -55.9  dc -0.00001
+t=   300s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.7 |  -80.5  peak  -56.2  dc -0.00003
+t=   305s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.7 |  -80.5  peak  -55.1  dc -0.00002
+t=   310s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.7 |  -80.5  peak  -55.5  dc -0.00002
+t=   315s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.3 |  -76.6 |  -80.5  peak  -56.2  dc -0.00000
+t=   320s plug      rms  -71.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -76.9 |  -77.2 |  -76.7 |  -80.5  peak  -55.9  dc -0.00001
+t=   325s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.3 |  -76.7 |  -80.5  peak  -55.5  dc -0.00001
+t=   330s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.2 |  -76.6 |  -80.4  peak  -56.4  dc -0.00003
+t=   335s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.7 |  -80.5  peak  -55.8  dc -0.00003
+t=   340s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.9 |  -77.3 |  -76.6 |  -80.5  peak  -56.8  dc +0.00001
+t=   345s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.2 |  -76.7 |  -80.5  peak  -56.3  dc -0.00003
+t=   350s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.3 |  -76.6 |  -80.4  peak  -55.9  dc -0.00002
+t=   355s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.4 |  -77.3 |  -76.6 |  -80.5  peak  -56.7  dc -0.00001
+t=   360s plug      rms  -71.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.5 |  -77.4 |  -76.6 |  -80.5  peak  -56.0  dc -0.00000
+t=   365s plug      rms  -71.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.3 |  -76.6 |  -80.5  peak  -56.9  dc -0.00003
+t=   370s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.6 |  -80.5  peak  -55.7  dc -0.00003
+t=   375s plug      rms  -71.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.2 |  -76.7 |  -80.5  peak  -54.9  dc -0.00001
+t=   380s plug      rms  -69.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -72.0 |  -77.3 |  -76.7 |  -80.5  peak  -49.0  dc -0.00019
+t=   385s plug      rms  -64.9 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -65.8 |  -75.8 |  -76.5 |  -80.5  peak  -44.2  dc +0.00017
+t=   390s plug      rms  -29.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -29.6 |  -41.9 |  -52.0 |  -64.8  peak    0.1  dc -0.00933  CLIP 1380
+t=   395s plug      rms  -62.7 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -63.2 |  -77.7 |  -76.4 |  -80.3  peak  -21.7  dc +0.03330
+t=   400s plug      rms  -71.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.1 |  -76.1 |  -80.0  peak  -49.7  dc +0.00074
+>> XLR plug-in marked at t=400s; settling
+t=   405s settle    rms  -71.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.9 |  -77.2 |  -76.0 |  -79.9  peak  -53.8  dc +0.00004
+t=   410s settle    rms  -71.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -78.0 |  -77.1 |  -76.0 |  -79.9  peak  -55.0  dc +0.00000
+t=   415s settle    rms  -71.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.2 |  -77.2 |  -75.9 |  -79.8  peak  -54.2  dc -0.00006
+>> settled; measuring
+t=   420s measure   rms  -71.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.3 |  -75.9 |  -79.8  peak  -54.0  dc +0.00000
+t=   425s measure   rms  -71.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.6 |  -77.2 |  -76.0 |  -79.9  peak  -53.1  dc +0.00004
+t=   430s measure   rms  -71.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.1 |  -76.0 |  -79.9  peak  -54.5  dc -0.00002
+t=   435s measure   rms  -69.2 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -72.0 |  -77.1 |  -75.9 |  -79.8  peak  -46.9  dc -0.00001
+t=   440s measure   rms  -71.1 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -78.0 |  -77.3 |  -75.2 |  -78.9  peak  -52.3  dc -0.00002
+t=   445s measure   rms  -70.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.2 |  -74.5 |  -77.8  peak  -50.4  dc -0.00002
+t=   450s measure   rms  -70.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -78.3 |  -77.2 |  -74.3 |  -77.4  peak  -50.7  dc +0.00001
+t=   455s measure   rms  -70.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.9 |  -77.1 |  -74.3 |  -77.5  peak  -50.4  dc -0.00005
+t=   460s measure   rms  -68.2 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.3 |  -77.0 |  -71.3 |  -74.3  peak  -48.9  dc -0.00002
+t=   465s measure   rms  -68.9 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -76.9 |  -71.9 |  -75.5  peak  -47.8  dc +0.00001
+t=   470s measure   rms  -69.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.8 |  -77.2 |  -73.2 |  -76.7  peak  -48.8  dc -0.00002
+t=   475s measure   rms  -70.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -77.7 |  -77.1 |  -74.4 |  -77.5  peak  -51.0  dc -0.00001
+
+Supply-noise test, channel 1, gain +40.0 dB, 44100 Hz
+plug-in at t=400s; gain at end of test (104, 0)
+
+     band (Hz)   baseline  connected   delta   connected, approx input-referred
+                     dBFS       dBFS      dB
+        10-100      -78.0      -77.7     0.3       3.87 uV rms
+      100-1000      -77.1      -77.1     0.0       4.14 uV rms
+    1000-10000      -76.7      -74.1     2.5       5.83 uV rms
+   10000-20000      -80.5      -77.6     2.9       3.94 uV rms
+      10-20000      -71.8      -70.3     1.5       9.03 uV rms
+
+(uV figures assume 2.1 Vrms full scale at 0 dB gain; treat as rough. The LT3042 datasheet output noise is ~0.8 uV rms, 10 Hz-100 kHz.)
+
+Tones in the connected recording that rose above the baseline:
+     1917.8 Hz  + 13.0 dB over baseline   -97.3 dBFS  
+     2877.4 Hz  + 17.4 dB over baseline   -94.6 dBFS  
+     3835.6 Hz  + 19.3 dB over baseline   -94.1 dBFS  
+     4795.2 Hz  + 19.7 dB over baseline   -94.4 dBFS  
+     5754.7 Hz  + 18.5 dB over baseline   -96.3 dBFS  
+     5999.7 Hz  + 12.5 dB over baseline  -102.4 dBFS  240x25 (25 Hz comb: wfb-ng 40 ms packets); 120x50 (50 Hz mains); 100x60 (60 Hz mains)
+     6713.0 Hz  + 17.5 dB over baseline   -97.9 dBFS  
+     7672.5 Hz  + 16.2 dB over baseline   -99.5 dBFS  
+     7999.6 Hz  + 21.5 dB over baseline   -94.3 dBFS  320x25 (25 Hz comb: wfb-ng 40 ms packets); 160x50 (50 Hz mains)
+     8630.8 Hz  + 15.2 dB over baseline  -100.7 dBFS  
+     8999.5 Hz  + 15.6 dB over baseline  -100.5 dBFS  360x25 (25 Hz comb: wfb-ng 40 ms packets); 180x50 (50 Hz mains); 150x60 (60 Hz mains)
+     9590.4 Hz  + 15.2 dB over baseline  -101.2 dBFS  
+    10549.9 Hz  + 13.8 dB over baseline  -102.7 dBFS  422x25 (25 Hz comb: wfb-ng 40 ms packets); 211x50 (50 Hz mains)
+    10609.1 Hz  + 12.8 dB over baseline  -103.7 dBFS  
+    10999.4 Hz  + 22.5 dB over baseline   -94.2 dBFS  440x25 (25 Hz comb: wfb-ng 40 ms packets); 220x50 (50 Hz mains)
+    11508.2 Hz  + 12.9 dB over baseline  -103.9 dBFS  
+    11999.4 Hz  + 16.6 dB over baseline  -100.3 dBFS  480x25 (25 Hz comb: wfb-ng 40 ms packets); 240x50 (50 Hz mains); 200x60 (60 Hz mains)
+    15000.6 Hz  + 14.8 dB over baseline  -102.6 dBFS  600x25 (25 Hz comb: wfb-ng 40 ms packets); 300x50 (50 Hz mains); 250x60 (60 Hz mains)
+    16000.5 Hz  + 26.8 dB over baseline   -90.8 dBFS  640x25 (25 Hz comb: wfb-ng 40 ms packets); 320x50 (50 Hz mains)
+    18000.4 Hz  + 15.5 dB over baseline  -102.5 dBFS  720x25 (25 Hz comb: wfb-ng 40 ms packets); 360x50 (50 Hz mains); 300x60 (60 Hz mains)
+
+NOISE FOUND: the supply (or its ground) adds noise above the ADC floor; see bands/tones.
+
+saved: /home/devin/Repos/drifter/python/noise_tests/test2_header_wifiBank/{report.txt, psd.png, psd.csv, baseline.wav, connected.wav}
+ADC gain restored to (48, 0)

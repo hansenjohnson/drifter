@@ -1,0 +1,82 @@
+output: /home/devin/Repos/drifter/python/noise_tests/test1_bank_3v3
+ADC gain was (48, 0); setting input 1 to step 104 (+40.0 dB), input 2 kept at 0
+buoy load state: deploy=active, stream=active, wfb-tx=active, recorder=running
+following /external/drifter/dep_82/003-UNIT2-2026-11-29_192151.wav (44100 Hz, 2 ch, 16 bit)
+t=     5s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -84.2 |  -72.8 |  -67.6 |  -72.4  peak  -52.5  dc -0.00007
+t=    10s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -84.2 |  -72.9 |  -67.5 |  -72.3  peak  -48.8  dc +0.00001
+t=    15s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.1 |  -72.8 |  -67.6 |  -72.3  peak  -51.2  dc -0.00002
+t=    20s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.0 |  -72.9 |  -67.6 |  -72.3  peak  -52.7  dc -0.00002
+t=    25s baseline  rms  -65.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -83.4 |  -72.8 |  -67.5 |  -72.3  peak  -50.6  dc -0.00005
+t=    30s baseline  rms  -65.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.1 |  -72.6 |  -67.5 |  -72.3  peak  -52.5  dc -0.00004
+t=    35s baseline  rms  -65.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.2 |  -72.8 |  -67.5 |  -72.4  peak  -52.4  dc +0.00007
+t=    40s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -84.9 |  -72.8 |  -67.5 |  -72.3  peak  -51.7  dc -0.00003
+t=    45s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.3 |  -72.8 |  -67.5 |  -72.3  peak  -52.6  dc -0.00003
+t=    50s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -84.8 |  -72.9 |  -67.5 |  -72.4  peak  -52.9  dc +0.00004
+t=    55s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.1 |  -72.9 |  -67.5 |  -72.3  peak  -53.1  dc -0.00004
+t=    60s baseline  rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.0 |  -72.9 |  -67.5 |  -72.4  peak  -52.8  dc -0.00004
+
+======================================================================
+  BASELINE DONE (-64.7 dBFS rms).  PLUG THE XLR IN NOW.
+  Then mark it: touch noise_tests/test1_bank_3v3/PLUGGED
+======================================================================
+t=    65s plug      rms  -65.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -85.0 |  -72.8 |  -67.5 |  -72.4  peak  -53.3  dc -0.00000
+t=    70s plug      rms  -34.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -37.5 |  -37.9 |  -50.0 |  -67.0  peak   -9.3  dc +0.00003
+t=    75s plug      rms  -31.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -35.3 |  -34.0 |  -46.6 |  -67.7  peak  -14.0  dc -0.00014
+t=    80s plug      rms  -31.5 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -36.0 |  -33.9 |  -46.5 |  -67.8  peak  -15.0  dc +0.00008
+>> XLR plug-in marked at t=80s; settling
+t=    85s settle    rms  -31.9 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -35.9 |  -34.7 |  -46.9 |  -67.9  peak  -14.8  dc -0.00005
+t=    90s settle    rms  -32.0 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -36.0 |  -34.6 |  -47.1 |  -68.0  peak  -15.4  dc -0.00006
+t=    95s settle    rms  -31.2 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -35.3 |  -33.8 |  -46.7 |  -67.7  peak  -13.9  dc +0.00003
+>> settled; measuring
+t=   100s measure   rms  -30.9 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -34.9 |  -33.6 |  -46.5 |  -67.9  peak  -13.7  dc -0.00001
+t=   105s measure   rms  -31.2 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -34.7 |  -34.3 |  -46.8 |  -68.3  peak  -14.8  dc -0.00006
+t=   110s measure   rms  -32.0 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -36.0 |  -34.8 |  -47.2 |  -68.2  peak  -14.4  dc +0.00002
+t=   115s measure   rms  -31.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -36.5 |  -34.1 |  -46.6 |  -68.0  peak  -14.9  dc -0.00005
+t=   120s measure   rms  -31.6 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -36.1 |  -33.9 |  -46.7 |  -68.2  peak  -14.9  dc -0.00000
+t=   125s measure   rms  -31.2 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -34.7 |  -34.3 |  -46.9 |  -67.7  peak  -14.6  dc +0.00001
+t=   130s measure   rms  -31.2 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -34.9 |  -34.2 |  -47.0 |  -67.7  peak  -14.9  dc -0.00003
+t=   135s measure   rms  -31.2 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -35.4 |  -33.8 |  -46.6 |  -67.9  peak  -14.8  dc +0.00006
+t=   140s measure   rms  -31.4 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -35.8 |  -33.9 |  -46.6 |  -68.0  peak  -13.7  dc +0.00004
+t=   145s measure   rms  -32.3 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -36.5 |  -34.9 |  -47.3 |  -67.5  peak  -14.0  dc -0.00017
+t=   150s measure   rms  -31.8 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -35.8 |  -34.6 |  -47.1 |  -68.0  peak  -15.1  dc -0.00014
+t=   155s measure   rms  -31.1 dBFS  bands[10-100|100-1k|1k-10k|10k-20k]  -35.3 |  -33.8 |  -46.5 |  -67.9  peak  -14.1  dc +0.00012
+
+Supply-noise test, channel 1, gain +40.0 dB, 44100 Hz
+plug-in at t=80s; gain at end of test (104, 0)
+
+     band (Hz)   baseline  connected   delta   connected, approx input-referred
+                     dBFS       dBFS      dB
+        10-100      -84.7      -35.3    49.4     510.42 uV rms
+      100-1000      -72.8      -34.3    38.5     573.68 uV rms
+    1000-10000      -67.5      -46.8    20.8     136.37 uV rms
+   10000-20000      -72.3      -67.9     4.5      11.99 uV rms
+      10-20000      -65.4      -31.5    33.8     786.41 uV rms
+
+(uV figures assume 2.1 Vrms full scale at 0 dB gain; treat as rough. The LT3042 datasheet output noise is ~0.8 uV rms, 10 Hz-100 kHz.)
+
+Tones in the connected recording that rose above the baseline:
+        6.7 Hz  + 47.5 dB over baseline   -45.7 dBFS  
+       10.8 Hz  + 54.7 dB over baseline   -42.6 dBFS  
+       21.5 Hz  + 57.0 dB over baseline   -43.9 dBFS  
+       32.3 Hz  + 55.7 dB over baseline   -45.1 dBFS  
+       43.1 Hz  + 54.9 dB over baseline   -46.0 dBFS  
+       49.8 Hz  + 56.9 dB over baseline   -43.9 dBFS  2x25 (25 Hz comb: wfb-ng 40 ms packets); 1x50 (50 Hz mains)
+       53.8 Hz  + 51.8 dB over baseline   -49.1 dBFS  
+       98.2 Hz  + 55.2 dB over baseline   -44.8 dBFS  
+      118.4 Hz  + 46.3 dB over baseline   -53.0 dBFS  
+      129.2 Hz  + 46.5 dB over baseline   -52.7 dBFS  
+      148.0 Hz  + 54.4 dB over baseline   -44.4 dBFS  
+      197.8 Hz  + 53.9 dB over baseline   -44.5 dBFS  
+      247.6 Hz  + 53.0 dB over baseline   -45.3 dBFS  
+      297.4 Hz  + 51.5 dB over baseline   -46.8 dBFS  
+      345.9 Hz  + 51.5 dB over baseline   -47.0 dBFS  
+      395.7 Hz  + 51.2 dB over baseline   -47.5 dBFS  
+      445.5 Hz  + 50.0 dB over baseline   -48.8 dBFS  
+      495.3 Hz  + 48.5 dB over baseline   -50.7 dBFS  
+      543.7 Hz  + 47.5 dB over baseline   -51.9 dBFS  
+      593.5 Hz  + 46.6 dB over baseline   -53.0 dBFS  
+
+NOISE FOUND: the supply (or its ground) adds noise above the ADC floor; see bands/tones.
+
+saved: /home/devin/Repos/drifter/python/noise_tests/test1_bank_3v3/{report.txt, psd.png, psd.csv, baseline.wav, connected.wav}
+ADC gain restored to (48, 0)

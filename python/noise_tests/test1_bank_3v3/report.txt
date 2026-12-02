@@ -1,0 +1,36 @@
+Supply-noise test, channel 1, gain +40.0 dB, 44100 Hz
+plug-in at t=80s; gain at end of test (104, 0)
+
+     band (Hz)   baseline  connected   delta   connected, approx input-referred
+                     dBFS       dBFS      dB
+        10-100      -84.7      -35.3    49.4     510.42 uV rms
+      100-1000      -72.8      -34.3    38.5     573.68 uV rms
+    1000-10000      -67.5      -46.8    20.8     136.37 uV rms
+   10000-20000      -72.3      -67.9     4.5      11.99 uV rms
+      10-20000      -65.4      -31.5    33.8     786.41 uV rms
+
+(uV figures assume 2.1 Vrms full scale at 0 dB gain; treat as rough. The LT3042 datasheet output noise is ~0.8 uV rms, 10 Hz-100 kHz.)
+
+Tones in the connected recording that rose above the baseline:
+        6.7 Hz  + 47.5 dB over baseline   -45.7 dBFS  
+       10.8 Hz  + 54.7 dB over baseline   -42.6 dBFS  
+       21.5 Hz  + 57.0 dB over baseline   -43.9 dBFS  
+       32.3 Hz  + 55.7 dB over baseline   -45.1 dBFS  
+       43.1 Hz  + 54.9 dB over baseline   -46.0 dBFS  
+       49.8 Hz  + 56.9 dB over baseline   -43.9 dBFS  2x25 (25 Hz comb: wfb-ng 40 ms packets); 1x50 (50 Hz mains)
+       53.8 Hz  + 51.8 dB over baseline   -49.1 dBFS  
+       98.2 Hz  + 55.2 dB over baseline   -44.8 dBFS  
+      118.4 Hz  + 46.3 dB over baseline   -53.0 dBFS  
+      129.2 Hz  + 46.5 dB over baseline   -52.7 dBFS  
+      148.0 Hz  + 54.4 dB over baseline   -44.4 dBFS  
+      197.8 Hz  + 53.9 dB over baseline   -44.5 dBFS  
+      247.6 Hz  + 53.0 dB over baseline   -45.3 dBFS  
+      297.4 Hz  + 51.5 dB over baseline   -46.8 dBFS  
+      345.9 Hz  + 51.5 dB over baseline   -47.0 dBFS  
+      395.7 Hz  + 51.2 dB over baseline   -47.5 dBFS  
+      445.5 Hz  + 50.0 dB over baseline   -48.8 dBFS  
+      495.3 Hz  + 48.5 dB over baseline   -50.7 dBFS  
+      543.7 Hz  + 47.5 dB over baseline   -51.9 dBFS  
+      593.5 Hz  + 46.6 dB over baseline   -53.0 dBFS  
+
+NOISE FOUND: the supply (or its ground) adds noise above the ADC floor; see bands/tones.

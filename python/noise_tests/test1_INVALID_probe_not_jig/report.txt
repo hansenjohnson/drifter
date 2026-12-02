@@ -1,0 +1,17 @@
+Supply-noise test, channel 1, gain +40.0 dB, 44100 Hz
+re-analysed from saved recordings
+
+     band (Hz)   baseline  connected   delta   connected, approx input-referred
+                     dBFS       dBFS      dB
+        10-100      -85.0      -85.2    -0.3       1.63 uV rms
+      100-1000      -72.8      -72.7     0.0       6.85 uV rms
+    1000-10000      -67.4      -67.4    -0.0      12.60 uV rms
+   10000-20000      -72.4      -72.4     0.0       7.14 uV rms
+      10-20000      -65.3      -65.3    -0.0      16.11 uV rms
+
+(uV figures assume 2.1 Vrms full scale at 0 dB gain; treat as rough. The LT3042 datasheet output noise is ~0.8 uV rms, 10 Hz-100 kHz.)
+
+Tones in the connected recording that rose above the baseline:
+  none (>10 dB above the baseline floor)
+
+PASS: the supply is indistinguishable from the ADC's own floor at this gain.
