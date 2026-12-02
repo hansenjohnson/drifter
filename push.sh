@@ -52,7 +52,7 @@ if bad=$(grep -nE '^[A-Z_]+="[^"]*$|^[A-Z_]+="[^"]*"[^"#[:space:]]' "$REPO/src/d
     echo "$bad" >&2
     exit 1
 fi
-for var in EXT_DIRECTORY SCRIPT_DIR TIME_LIMIT CHANNELS SAMPLE_RATE FILE_DURATION; do
+for var in EXT_DIRECTORY SCRIPT_DIR CHANNELS SAMPLE_RATE FILE_DURATION; do
     val=$(bash -c "eval \"\$(sed -n '/^# Configuration/,/^STARTUP_LOG/p' '$REPO/src/deploy.sh')\"; echo \"\$$var\"")
     if [ -z "$val" ]; then
         echo "src/deploy.sh: $var is empty; not pushing" >&2

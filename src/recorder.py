@@ -293,6 +293,7 @@ def main():
     ap.add_argument("--gain", default="")
     ap.add_argument("--pps-gain", default="")
     ap.add_argument("--gps-device", default="")
+    # only logged (TIME_LIMIT= in each .log, read by r/); deploy.sh no longer waits for GPS and passes 0
     ap.add_argument("--time-limit", default="")
     a = ap.parse_args()
     if a.channels > a.capture_channels:

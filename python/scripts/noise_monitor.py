@@ -241,7 +241,7 @@ def main() -> int:
             try:
                 kind, payload = st.q.get(timeout=10)
             except queue.Empty:
-                say("!! no audio for 10 s: is the recorder running? (deploy.sh waits up to 5 min for a GPS fix)")
+                say("!! no audio for 10 s: is the recorder running? (sudo systemctl status deploy on the buoy)")
                 continue
             if kind == "EOF":
                 say("!! ssh stream ended"); return 1

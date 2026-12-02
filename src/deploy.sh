@@ -10,7 +10,7 @@ FILE_DURATION="300"                             # File duration (seconds)
 ADC_GAIN="48"                                   # Hydrophone preamp gain, in mixer steps: -12 dB + 0.5 dB x value (0-104), so 48 = +12 dB
 PPS_GAIN="0"                                    # PPS channel preamp gain, same steps (0 = -12 dB, the minimum; only used when CHANNELS=2)
 EXT_DIRECTORY="/external/drifter/"              # Path to external storage
-TIME_LIMIT="300"                                # Maximum time to wait for a GPS fix, then for time sync, before starting to record (seconds each; the sync wait is skipped without a fix)
+EXT_DEVICE=""                                   # Recording drive; empty = the first exFAT partition found (the SD card has none). Set e.g. LABEL=DRIFTER or UUID=... if several exFAT drives are plugged in
 SCRIPT_DIR="/home/admin/drifter"                # Location of deploy.sh and recorder.py
 STREAM_TAP="127.0.0.1:5700"                     # Live-streaming tap: recorder.py copies the audio here for stream_tx (empty = off)
 STARTUP_LOG="$SCRIPT_DIR/log.txt"               # Initial path to startup log file
@@ -25,10 +25,6 @@ if [ -z "$UNIT_ID" ]; then
     [ -z "$UNIT_ID" ] && UNIT_ID=$(hostname -s)
 fi
 UNIT_ID=${UNIT_ID//[^A-Za-z0-9_]/_}
-
-# Seconds since boot. Unlike the wall clock this does not jump when chrony steps the clock
-# (by months after a cold boot, as the Pi has no RTC), so it is used to time the waits below.
-uptime_s() { cut -d. -f1 /proc/uptime; }
 
 # delay startup (wait 3s to make sure pi is booted prior to logging)
 sleep 3
@@ -53,23 +49,45 @@ echo "    ADC_GAIN=$ADC_GAIN"
 echo "    PPS_GAIN=$PPS_GAIN"
 echo "    FILE_DURATION=$FILE_DURATION"
 echo "    EXT_DIRECTORY=$EXT_DIRECTORY"
-echo "    TIME_LIMIT=$TIME_LIMIT"
+echo "    EXT_DEVICE=${EXT_DEVICE:-auto}"
 echo "    LOCAL_TIMEZONE=$(date +%Z)"
 echo "    STREAM_TAP=${STREAM_TAP:-off}"
 echo "    CODE_VERSION=$(head -n 1 "$SCRIPT_DIR/VERSION" 2>/dev/null || echo unknown)"
 echo ""
 
-# Check if the external drive is mounted
+# Check if the external drive is mounted. A drive that drops off USB and comes back (as when the
+# radio adapter on the same hub is replugged) gets a new device name (sda1 -> sdb1) and leaves a
+# dead mount behind that still counts as mounted but gives I/O errors; replace it. The recorder
+# exits on such a write error mid-run, and systemd restarts this script, which remounts here.
 if mountpoint -q "$EXT_DIRECTORY"; then
-    echo "External drive is mounted!"
-else
+    MOUNTED_DEV=$(findmnt -no SOURCE "$EXT_DIRECTORY")
+    if [ -b "$MOUNTED_DEV" ] && ls "$EXT_DIRECTORY" > /dev/null 2>&1; then
+        echo "External drive is mounted! ($MOUNTED_DEV)"
+    else
+        echo "External drive mount is stale ($MOUNTED_DEV is gone or unreadable); unmounting it"
+        sudo umount -l "$EXT_DIRECTORY"
+    fi
+fi
+if ! mountpoint -q "$EXT_DIRECTORY"; then
     echo "External drive is not mounted. Mounting now..."
+    DEV="$EXT_DEVICE"
+    if [ -z "$DEV" ]; then
+        # -c /dev/null: probe the devices now rather than trust blkid's cache, which can list a vanished sda1
+        EXFAT_DEVS=$(sudo blkid -c /dev/null -t TYPE=exfat -o device | sort)
+        DEV=$(echo "$EXFAT_DEVS" | head -n 1)
+        [ "$(echo "$EXFAT_DEVS" | grep -c .)" -gt 1 ] && echo "Several exFAT partitions ($(echo $EXFAT_DEVS)); using $DEV (set EXT_DEVICE to choose)"
+    fi
     sudo mkdir -p "$EXT_DIRECTORY"
-    if ! sudo mount -t exfat -o uid=admin,gid=admin /dev/sda1 "$EXT_DIRECTORY"; then
-        # don't fall back to recording onto the SD card; systemd retries after RestartSec
-        echo "Could not mount /dev/sda1 on $EXT_DIRECTORY, exiting"
+    # don't fall back to recording onto the SD card; systemd retries after RestartSec
+    if [ -z "$DEV" ]; then
+        echo "No exFAT drive found (is the external drive plugged in?), exiting"
         exit 1
     fi
+    if ! sudo mount -t exfat -o uid=admin,gid=admin "$DEV" "$EXT_DIRECTORY"; then
+        echo "Could not mount $DEV on $EXT_DIRECTORY, exiting"
+        exit 1
+    fi
+    echo "Mounted $(findmnt -no SOURCE "$EXT_DIRECTORY") on $EXT_DIRECTORY"
 fi
 
 # Create a data directory
@@ -127,83 +145,23 @@ pkill arecord
 pkill -f recorder.py
 echo ""
 
-# Record the start time
-START_TIME=$(uptime_s)
-
-echo "Waiting to acquire GPS fix..."
-GPS_FIX=0
-while true; do
-
-    # Get the current time
-    CURRENT_TIME=$(uptime_s)
-
-    # Calculate elapsed time
-    ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
-
-    # Get the GPS fix status using gpspipe and check if we have a valid fix
-    GPS_MODE=$(gpspipe -w -n 4 -x 2 | grep -o '"mode":[0-9]*' | cut -d':' -f2)
-
-    if [[ "$GPS_MODE" == "2" || "$GPS_MODE" == "3" ]]; then
-        echo "GPS fix obtained! Time to fix: $ELAPSED_TIME s"
-        echo ""
-        GPS_FIX=1
-        break
-    fi
-
-    if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
-        echo "Time limit exceeded :( Starting to record without GPS..."
-        echo ""
-        break
-    fi
-
-    echo "No GPS fix yet, waiting..."
-    sleep 3
-
-done
-
-# Update the start time
-START_TIME=$(uptime_s)
-
-# Synchronized means chrony has selected PPS (#* in chronyc sources) and reports a normal leap status.
-# Recording starts regardless after TIME_LIMIT; files recorded before sync are re-timed in post-processing.
-# Skipped when there is no GPS fix: without one the GPS gives no PPS to lock to.
-if [ "$GPS_FIX" -eq 1 ]; then
-    echo "Waiting for chrony to lock to PPS..."
-    while true; do
-
-        # Get the current time
-        CURRENT_TIME=$(uptime_s)
-
-        # Calculate elapsed time
-        ELAPSED_TIME=$((CURRENT_TIME - START_TIME))
-
-        LEAP_STATUS=$(chronyc tracking | sed -n 's/^Leap status *: *//p')
-        PPS_SELECTED=$(chronyc sources | grep -c '^#\* *PPS')
-
-        if [ "$LEAP_STATUS" == "Normal" ] && [ "$PPS_SELECTED" -ge 1 ]; then
-            echo "Time synchronised to PPS! Time to sync: $ELAPSED_TIME s"
-            echo ""
-
-            # Step the clock once now so recording starts on GPS time (chrony slews after this)
-            echo "Synchronizing time with GPS..."
-            sudo chronyc makestep
-            echo ""
-            break
-        fi
-
-        if [ "$ELAPSED_TIME" -ge "$TIME_LIMIT" ]; then
-            echo "Time limit exceeded :( Starting to record without PPS time sync..."
-            echo ""
-            break
-        fi
-
-        echo "No PPS time sync yet (leap status: $LEAP_STATUS), waiting..."
-        sleep 3
-    done
+# Recording (and so live streaming, which taps the recorder) starts at once, without waiting for
+# a GPS fix or PPS time sync. Until chrony locks to PPS the clock is the Pi's stale boot time (no
+# RTC); chrony steps it when the GPS first gives it time (makestep in chrony.conf). That is all
+# recorded: the .gps logs record PPS from the fix on, files recorded before it are re-timed in
+# post-processing (tdoa.timing.carried_offsets), and each stream packet is marked with the clock's
+# state then (TIMING_SYSTEM before the lock, TIMING_GPS after).
+GPS_MODE=$(gpspipe -w -n 4 -x 2 | grep -o '"mode":[0-9]*' | tail -n 1 | cut -d':' -f2)
+case "$GPS_MODE" in
+    2|3) echo "GPS has a fix (mode $GPS_MODE)" ;;
+    *) echo "No GPS fix yet (mode ${GPS_MODE:-unknown}); recording anyway, the clock is set when it comes" ;;
+esac
+if [ "$(chronyc tracking | sed -n 's/^Leap status *: *//p')" = "Normal" ] && chronyc sources | grep -q '^#\* *PPS'; then
+    echo "Time synchronised to PPS"
 else
-    echo "No GPS fix, so no PPS to lock to: not waiting for time sync. Starting to record without it..."
-    echo ""
+    echo "Not yet synchronised to PPS; recording anyway"
 fi
+echo ""
 
 echo "Chrony time sources:"
 chronyc sources
@@ -233,5 +191,5 @@ exec python3 "$SCRIPT_DIR/recorder.py" \
     --gain "$ADC_GAIN" \
     --pps-gain "$PPS_GAIN" \
     --gps-device "$GPS_DEVICE" \
-    --time-limit "$TIME_LIMIT" \
+    --time-limit 0 \
     --tap "$STREAM_TAP"
