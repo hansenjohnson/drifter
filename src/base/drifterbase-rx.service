@@ -1,0 +1,16 @@
+[Unit]
+Description=Drifter base station: live stream receiver and recorder (tdoa-stream-rx)
+After=drifterbase-wfb-rx.service
+
+[Service]
+User=drifterbase
+# STREAM_OUT: where every unit's audio, timing, stats.csv and status.jsonl are saved, set in base.env
+Environment=STREAM_OUT=/home/drifterbase/data/stream
+EnvironmentFile=-/home/drifterbase/drifter/base.env
+# summary table to the journal once a minute (journalctl -u drifterbase-rx)
+ExecStart=/home/drifterbase/drifter/python/.venv/bin/tdoa-stream-rx --out ${STREAM_OUT} --interval 60
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

@@ -26,7 +26,8 @@ for dev in /sys/class/net/*; do
     fi
 done
 [ -n "$wlan" ] || { echo "no adapter on the rtl88xxau_wfb driver; is it plugged in?" >&2; exit 1; }
-iw dev "$wlan" info | grep -q "type monitor" ||
+IW=$(command -v iw || echo /usr/sbin/iw)  # Debian keeps iw in /usr/sbin, off a normal user's PATH
+"$IW" dev "$wlan" info | grep -q "type monitor" ||
     { echo "$wlan is not in monitor mode; run: sudo /usr/local/sbin/wfb-setup.sh" >&2; exit 1; }
 
 mkdir -p "$LOGS"

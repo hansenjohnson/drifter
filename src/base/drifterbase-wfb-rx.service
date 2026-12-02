@@ -1,0 +1,18 @@
+[Unit]
+Description=Drifter base station: wfb-ng receiver (wfb_rx, one per buoy radio port)
+# monitor mode is set by drifter-wfb-monitor.service when the adapter appears (install-wfb.sh --boat)
+After=network.target drifter-wfb-monitor.service
+
+[Service]
+User=drifterbase
+# WFB_RX_PORTS: the buoys' radio ports (their unit numbers), set in base.env
+Environment="WFB_RX_PORTS=1 2 3 4"
+EnvironmentFile=-/home/drifterbase/drifter/base.env
+ExecStart=/home/drifterbase/drifter/wfb-rx.sh $WFB_RX_PORTS
+# also brings the link back if the adapter is unplugged and replugged
+Restart=always
+RestartSec=5
+Nice=-5
+
+[Install]
+WantedBy=multi-user.target
