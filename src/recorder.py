@@ -18,12 +18,21 @@ With --tap HOST:PORT every chunk read from the ADC is also sent as one UDP datag
 streaming by tdoa.stream.tx; see python/src/tdoa/stream/protocol.py. Sending never
 blocks or raises: if nobody listens the datagrams are simply dropped.
 
+Storage: below --reserve-gb of free space it stops writing (closing the current file) but keeps
+capturing and tapping, so the live stream carries on; it starts a new file once there is room again.
+A write error (drive unplugged or failed) ends it with exit code 2, so deploy.sh can remount or fall
+back to the SD card. Its state, for the status telemetry (tdoa.stream.status), is rewritten every
+second to --state-file in RAM (/dev/shm, no SD wear): where it records, whether it is writing, when
+it last wrote successfully, free space, and the last error.
+
 Requires python3-alsaaudio >= 0.10 (for htimestamp).
 """
 
 import argparse
 import array
+import json
 import os
+import shutil
 import signal
 import socket
 import struct
@@ -48,6 +57,18 @@ if not hasattr(alsaaudio.PCM, "htimestamp"):
 # ts_frame, ts_sec, ts_nsec, avail, xruns, tap_drops
 TAP_HEADER = struct.Struct("<4sBB8sIIIIQQqIiII")
 TAP_MAGIC, TAP_VERSION = b"DRTP", 1
+
+# once writing stopped for lack of space, resume only with this much more than the reserve (no flapping)
+RESUME_MARGIN_GB = 0.5
+
+
+class StorageError(Exception):
+    """Writing to the recording directory failed (the drive went away or broke)."""
+
+
+def boottime():
+    """Seconds since boot (CLOCK_BOOTTIME): shared with stream_tx, and not stepped by chrony as the wall clock is."""
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
 
 
 def log(msg):
@@ -93,6 +114,11 @@ class Recorder:
         self.xruns = 0           # ALSA overruns since the capture started
         self.tap = self.tap_addr = None
         self.tap_drops = 0
+        self.paused = None       # why writing is stopped ("full"), or None while writing
+        self.last_write = None   # boottime() of the latest successful flush to disk
+        self.bytes = 0           # audio bytes written since the start
+        self.free_gb = None
+        self.err = None
         if a.tap:
             host, _, port = a.tap.rpartition(":")
             self.tap_addr = (host or "127.0.0.1", int(port))
@@ -114,7 +140,9 @@ class Recorder:
     def run(self):
         pcm = self.open_pcm()
         log(f"capturing {self.a.channels} ch at {self.a.rate} Hz from {self.a.device}, "
-            f"{self.frames_per_file} frames per file")
+            f"{self.frames_per_file} frames per file, to {self.a.dir} ({self.a.store})")
+        self.check_space()
+        self.write_state()
         while not self.stop:
             n, data = pcm.read()
             if n < 0:
@@ -138,18 +166,75 @@ class Recorder:
             # where the chunk's first frame lands: the next file if none is open yet
             start = self.written
             file_pos = (self.number, 0) if self.wav is None else (self.number - 1, self.file_frames)
-            self.write(frames)
-            if t > 0 and self.tim:
-                self.tim.write(f"{self.last_ts[0] - self.file_start},{sec},{nsec},{avail}\n")
+            if self.paused:
+                self.written += len(frames) // self.bytes_per_frame  # not saved, but the timeline runs on
+            else:
+                try:
+                    self.write(frames)
+                    if t > 0 and self.tim:
+                        self.tim.write(f"{self.last_ts[0] - self.file_start},{sec},{nsec},{avail}\n")
+                except OSError as e:
+                    self.fail(e)
             if self.tap is not None:
                 ts = (self.last_ts[0], sec, nsec, avail) if t > 0 else (0, 0, 0, 0)
                 self.send_tap(frames, start, file_pos, ts)
             now = time.monotonic()
             if now - self.last_flush >= 1.0:
-                self.flush()
+                try:
+                    self.flush()
+                    self.check_space()
+                except OSError as e:
+                    self.fail(e)
+                self.write_state()
                 self.last_flush = now
         self.close_file()
         pcm.close()
+        self.write_state()
+
+    # --- storage health ---------------------------------------------------------
+
+    def check_space(self):
+        """Stop writing below the reserve of free space, resume above it (plus a margin)."""
+        self.free_gb = shutil.disk_usage(self.a.dir).free / 1e9
+        reserve = self.a.reserve_gb
+        if self.paused is None and self.free_gb < reserve:
+            log(f"only {self.free_gb:.2f} GB free on {self.a.dir} (reserve {reserve} GB): "
+                f"stopped writing; the live stream carries on")
+            self.close_file()
+            self.paused = "full"
+        elif self.paused == "full" and self.free_gb >= reserve + RESUME_MARGIN_GB:
+            log(f"{self.free_gb:.2f} GB free on {self.a.dir}: writing again")
+            self.paused = None
+
+    def fail(self, e):
+        """A write failed: record why, let go of the files, and stop (exit code 2, see main)."""
+        self.err = f"{type(e).__name__}: {e}"
+        log(f"writing to {self.a.dir} failed ({self.err}); stopping so deploy.sh can remount or fall back")
+        self.paused = "error"
+        self.write_state()
+        try:
+            self.close_file()
+        except OSError:
+            pass
+        self.wav = self.wav_file = self.tim = None
+        raise StorageError(self.err) from e
+
+    def write_state(self):
+        """Where and whether we are recording, for stream_tx's status packets (atomically replaced)."""
+        path = self.a.state_file
+        if not path:
+            return
+        state = {"t": round(time.time(), 3), "boot": round(boottime(), 3), "pid": os.getpid(),
+                 "store": self.a.store, "dir": self.a.dir, "writing": self.paused is None and not self.stop,
+                 "paused": self.paused, "file": self.number - 1, "bytes": self.bytes,
+                 "last_write": None if self.last_write is None else round(self.last_write, 3),
+                 "free_gb": None if self.free_gb is None else round(self.free_gb, 2), "err": self.err}
+        try:
+            with open(path + ".tmp", "w") as f:
+                json.dump(state, f)
+            os.replace(path + ".tmp", path)
+        except OSError:
+            pass  # telemetry only: never stop recording over it
 
     def send_tap(self, frames, start, file_pos, ts):
         """One tap datagram for this chunk; never blocks or raises (recording comes first)."""
@@ -180,6 +265,7 @@ class Recorder:
             room = (self.frames_per_file - self.file_frames) * self.bytes_per_frame
             chunk, data = data[:room], data[room:]
             self.wav.writeframesraw(chunk)
+            self.bytes += len(chunk)
             k = len(chunk) // self.bytes_per_frame
             self.file_frames += k
             self.written += k
@@ -258,6 +344,7 @@ class Recorder:
             self.tim.flush()
             os.fsync(self.wav_file.fileno())
             os.fsync(self.tim.fileno())
+            self.last_write = boottime()
 
     def close_file(self):
         if self.wav is not None:
@@ -289,6 +376,12 @@ def main():
     ap.add_argument("--no-gps", dest="gps", action="store_false", help="do not run gpspipe")
     ap.add_argument("--tap", default="", metavar="HOST:PORT",
                     help="also send each captured chunk here over UDP, for live streaming (empty = off)")
+    ap.add_argument("--store", default="external", choices=("external", "sd"),
+                    help="what --dir is on: the external drive, or the SD card fallback (for the telemetry)")
+    ap.add_argument("--reserve-gb", type=float, default=0.2,
+                    help="stop writing below this much free space (keep capturing and streaming)")
+    ap.add_argument("--state-file", default="/dev/shm/drifter-recorder.json",
+                    help="recorder state for the status telemetry (empty = off)")
     # recorded in the .log only
     ap.add_argument("--gain", default="")
     ap.add_argument("--pps-gain", default="")
@@ -303,15 +396,23 @@ def main():
     rec = Recorder(a)
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *_: rec.shutdown())
+    code = 0
     try:
         rec.run()
+    except StorageError:
+        code = 2
     finally:
-        rec.close_file()
+        try:
+            rec.close_file()
+        except OSError:
+            pass
         if rec.gps:
             rec.gps.terminate()
         for th in rec.log_threads:
             th.join(timeout=15)
-    log("recorder stopped")
+        rec.write_state()
+    log("recorder stopped" + (" (storage failed)" if code else ""))
+    sys.exit(code)
 
 
 if __name__ == "__main__":

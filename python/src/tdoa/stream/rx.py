@@ -33,6 +33,7 @@ from typing import Callable
 import numpy as np
 
 from . import protocol as P
+from .status import describe_storage
 
 # A gap longer than this is treated as a break in the timeline rather than zero-filled.
 MAX_GAP_S = 60.0
@@ -358,8 +359,9 @@ def _fmt_status(st: dict | None, age: float | None) -> list[str]:
     sync = (("PPS ok" if ch.get("locked") else f"{ch.get('ref', '?')} {ch.get('leap', '')}".strip()) if ch else "-")
     power = f"{pi['volts']:.2f}V {pi.get('throttled', '')}" if "volts" in pi else pi.get("throttled", "-")
     recs = f"#{rec['file']:03d} x{rec.get('xruns', 0)}" if rec else "no audio"
+    store, ok = describe_storage(st)
     return [fix, sync, power, f"{pi['temp']:.0f}C" if "temp" in pi else "-",
-            f"{st['disk_gb']:.0f}G" if "disk_gb" in st else "-", recs, f"{age:.0f}s" if age is not None else "-"]
+            store if ok else f"!! {store}", recs, f"{age:.0f}s" if age is not None else "-"]
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -411,6 +413,7 @@ def main(argv: list[str] | None = None) -> int:
                 u, st, t = rx.statuses.get()
                 if status_f:
                     status_f.write(json.dumps({"arrival": round(t, 3), "unit": u, **st}) + "\n")
+                    status_f.flush()  # one line every few s per unit; others (a web page) read it live
             now = time.time()
             if now - last < a.interval:
                 continue
@@ -435,7 +438,7 @@ def main(argv: list[str] | None = None) -> int:
                                       s.test - p.test])
             prev = stats
             head = ["unit", "pkt/s", "loss", "late", "kbps", "latency", "test", "gps", "sync", "power", "temp",
-                    "disk", "recorder", "status"]
+                    "storage", "recorder", "status"]
             lines = [head, *rows]
             widths = [max(len(r[i]) for r in lines) for i in range(len(head))]
             text = "\n".join("  ".join(c.ljust(w) for c, w in zip(r, widths)) for r in lines)

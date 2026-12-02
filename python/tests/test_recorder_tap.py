@@ -1,6 +1,7 @@
 """src/recorder.py run against a fake alsaaudio, checking its files and the live-streaming tap."""
 
 import importlib.util
+import json
 import socket
 import sys
 import types
@@ -62,16 +63,21 @@ class FakePCM:
         pass
 
 
-def run_recorder(mod, tmp_path, script, tap):
+def run_recorder(mod, tmp_path, script, tap, state_file="", reserve_gb=0.0, setup=None):
     a = types.SimpleNamespace(unit="7", dir=str(tmp_path), device="fake", rate=FS, channels=2, capture_channels=2,
                               duration=0.1, period=PERIOD, periods=16, start_number=1, gps=False, gain="48",
-                              pps_gain="0", gps_device="", time_limit="600", tap=tap)
+                              pps_gain="0", gps_device="", time_limit="600", tap=tap, store="external",
+                              reserve_gb=reserve_gb, state_file=state_file)
     Path(a.dir).mkdir(parents=True, exist_ok=True)  # main() does this
     rec = mod.Recorder(a)
     rec.open_pcm = lambda: FakePCM(rec, script)
-    rec.run()
-    for th in rec.log_threads:
-        th.join(15)
+    if setup:
+        setup(rec)
+    try:
+        rec.run()
+    finally:
+        for th in rec.log_threads:
+            th.join(15)
     return rec
 
 
@@ -124,3 +130,86 @@ def test_recorder_without_listener_or_tap_still_records(recorder, tmp_path):
     run_recorder(recorder, tmp_path / "b", [None] * 5, "")
     for d in ("a", "b"):
         assert sum(read_wav(r.wav)[0].size for r in scan(tmp_path / d)) == 5 * PERIOD
+
+
+def _taps(sink):
+    out = []
+    while True:
+        try:
+            out.append(P.parse_tap(sink.recv(65536)))
+        except BlockingIOError:
+            return out
+
+
+def _sink():
+    sink = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sink.bind(("127.0.0.1", 0))
+    sink.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 1 << 20)
+    sink.setblocking(False)
+    return sink, f"127.0.0.1:{sink.getsockname()[1]}"
+
+
+def test_recorder_state_file(recorder, tmp_path):
+    state = tmp_path / "state.json"
+    rec = run_recorder(recorder, tmp_path / "d", [None] * 5, "", state_file=str(state))
+    st = json.loads(state.read_text())
+    assert st["store"] == "external" and st["dir"] == str(tmp_path / "d") and st["err"] is None
+    assert st["bytes"] == 5 * PERIOD * 4 and st["free_gb"] > 0 and st["paused"] is None
+    assert st["writing"] is False  # it stopped (the fake PCM ran out)
+    assert rec.bytes == st["bytes"]
+
+
+def test_recorder_stops_writing_when_full_and_keeps_streaming(recorder, tmp_path, monkeypatch):
+    free = {"gb": 0.1}
+    usage = types.SimpleNamespace
+    monkeypatch.setattr(recorder.shutil, "disk_usage", lambda p: usage(total=0, used=0, free=free["gb"] * 1e9))
+
+    class Clock:  # every chunk counts as a second, so the space is checked after each one
+        t = 0.0
+
+        def __call__(self):
+            Clock.t += 1.0
+            return Clock.t
+
+    monkeypatch.setattr(recorder.time, "monotonic", Clock())
+    sink, tap = _sink()
+    script = [None] * 3 + ["room"] + [None] * 3
+
+    class RoomPCM(FakePCM):
+        def read(self):
+            if self.script and self.script[0] == "room":
+                self.script.pop(0)
+                free["gb"] = 5.0
+            return super().read()
+
+    def setup(rec):
+        rec.open_pcm = lambda: RoomPCM(rec, script)
+
+    state = tmp_path / "state.json"
+    run_recorder(recorder, tmp_path / "d", [], tap, state_file=str(state), reserve_gb=1.0, setup=setup)
+    taps = _taps(sink)
+    # the stream never stops and its frame count runs on while nothing is written
+    assert [c.stream_frame for c in taps] == [i * PERIOD for i in range(6)]
+    # full from the start: nothing saved until there was room again, then the rest
+    recs = scan(tmp_path / "d")
+    # (chunk 4 arrives while still paused; the space check after it resumes writing)
+    assert sum(read_wav(r.wav)[0].size for r in recs) == 2 * PERIOD  # chunks 5 and 6
+    assert json.loads(state.read_text())["paused"] is None
+
+
+def test_recorder_write_error_stops_it(recorder, tmp_path):
+    state = tmp_path / "state.json"
+
+    def setup(rec):
+        real = rec.write
+
+        def write(data):
+            if rec.written >= 2 * PERIOD:
+                raise OSError(5, "Input/output error")
+            real(data)
+        rec.write = write
+
+    with pytest.raises(recorder.StorageError):
+        run_recorder(recorder, tmp_path / "d", [None] * 5, "", state_file=str(state), setup=setup)
+    st = json.loads(state.read_text())
+    assert st["paused"] == "error" and "Input/output error" in st["err"] and st["writing"] is False

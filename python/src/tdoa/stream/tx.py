@@ -229,6 +229,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--status-interval", type=float, default=5.0)
     ap.add_argument("--data-dir", default="/external/drifter", help="for the free-space figure")
     ap.add_argument("--version-file", default="/home/admin/drifter/VERSION")
+    ap.add_argument("--state-file", default="/dev/shm/drifter-recorder.json",
+                    help="recorder.py's state (where and whether it records), for the status packets")
     ap.add_argument("--no-gpsd", action="store_true")
     ap.add_argument("--testcall-file", default=testcalls.DEFAULT_FILE,
                     help="test-call schedule to mix into the stream (written by tdoa-testcall)")
@@ -285,7 +287,7 @@ def main(argv: list[str] | None = None) -> int:
     def status_loop() -> None:
         seq = 0
         while not stop.wait(0 if seq == 0 else a.status_interval):
-            st = S.snapshot(gpsd, a.data_dir, a.version_file)
+            st = S.snapshot(gpsd, a.data_dir, a.version_file, a.state_file)
             chrony_state["locked"] = bool(st.get("chrony", {}).get("locked"))
             c = streamer.last_chunk
             if c is not None:

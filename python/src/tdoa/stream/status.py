@@ -139,6 +139,80 @@ def disk_free_gb(path: str) -> float | None:
         return None
 
 
+def _boottime() -> float:
+    return time.clock_gettime(time.CLOCK_BOOTTIME)
+
+
+def drive_mount(mount_dir: str) -> dict:
+    """Is the external drive mounted on mount_dir and readable? state: ok, stale (mounted but its device
+    is gone or reading fails: the drive dropped off USB) or missing (nothing mounted there)."""
+    mount_dir = os.path.normpath(mount_dir)
+    src = (_run(["findmnt", "-no", "SOURCE", mount_dir]) or "").strip()
+    if not src:
+        return {"state": "missing"}
+    # ls in a subprocess with a timeout: reading a dead mount can block
+    ok = os.path.exists(src) and _run(["ls", mount_dir], timeout=5) is not None
+    return {"state": "ok" if ok else "stale", "dev": src}
+
+
+def recorder_state(path: str) -> dict | None:
+    """What recorder.py (or deploy.sh before it starts) last wrote to its state file, with ages in s."""
+    try:
+        with open(path) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        return None
+    now = _boottime()
+    out = {k: st.get(k) for k in ("store", "writing", "paused", "file", "free_gb", "err") if st.get(k) is not None}
+    if isinstance(st.get("boot"), (int, float)):
+        out["age"] = round(now - st["boot"], 1)  # > a few s: the recorder is not running
+    if isinstance(st.get("last_write"), (int, float)):
+        out["wrote"] = round(now - st["last_write"], 1)  # since the last successful write to disk
+    return out
+
+
+def storage(state_file: str | None, mount_dir: str) -> dict | None:
+    """Recording health for the status packet: the recorder's state plus the drive's mount."""
+    out = recorder_state(state_file) if state_file else None
+    out = dict(out or {})
+    out["drive"] = drive_mount(mount_dir)["state"]
+    return out
+
+
+# the recorder rewrites its state every second and flushes to disk every second
+STATE_STALE_S = 10.0
+WRITE_STALE_S = 10.0
+
+
+def describe_storage(st: dict | None) -> tuple[str, bool]:
+    """One-line recording health from a status packet, and whether it is all right.
+
+    Older buoy code sends no "store": then only free space ("disk_gb") is known.
+    """
+    st = st or {}
+    s = st.get("store")
+    if not s:
+        return (f"{st['disk_gb']:.0f}G" if "disk_gb" in st else "-"), True
+    free = f" {s['free_gb']:.0f}G" if s.get("free_gb") is not None else ""
+    where = "SD card" if s.get("store") == "sd" else "drive"
+    if s.get("age") is not None and s["age"] > STATE_STALE_S:
+        why = f" ({s['err']})" if s.get("err") else ""
+        return f"NOT RECORDING: recorder stopped {s['age']:.0f}s ago{why}", False
+    if s.get("paused") == "starting":
+        return f"NOT RECORDING: {s.get('err') or 'starting'}", False
+    if s.get("err"):
+        return f"NOT RECORDING: {s['err']}", False
+    if s.get("paused") == "full":
+        return f"NOT RECORDING: {where} full{free}", False
+    if s.get("wrote") is not None and s["wrote"] > WRITE_STALE_S:
+        return f"NOT RECORDING: no write for {s['wrote']:.0f}s", False
+    if s.get("store") == "sd":
+        return f"on SD card (drive {s.get('drive', '?')}){free}", False
+    if s.get("drive") not in (None, "ok"):
+        return f"drive {s['drive']}{free}", False
+    return f"drive ok{free}", True
+
+
 def code_version(path: str) -> str | None:
     """First word of the VERSION file push.sh writes (the git commit)."""
     try:
@@ -195,12 +269,13 @@ class GpsdWatcher(threading.Thread):
         return out
 
 
-def snapshot(gpsd: GpsdWatcher | None, data_dir: str, version_file: str) -> dict:
+def snapshot(gpsd: GpsdWatcher | None, data_dir: str, version_file: str, state_file: str | None = None) -> dict:
     """Everything except recorder/stream counters, which the caller adds."""
     out = {"t": round(time.time(), 3), "host": socket.gethostname()}
     for key, value in (("ver", code_version(version_file)), ("up", uptime_s()),
                        ("gps", gpsd.summary() if gpsd else None), ("chrony", chrony()),
                        ("pi", pi_health() or None), ("disk_gb", disk_free_gb(data_dir)),
+                       ("store", storage(state_file, data_dir) if state_file else None),
                        ("radio", wfb_radio())):
         if value is not None:
             out[key] = value

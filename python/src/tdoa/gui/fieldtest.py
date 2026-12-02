@@ -47,7 +47,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
 
 from ..stream import testcalls
 from ..stream.rx import DEFAULT_PLAY_CMD, Player, Receiver, UnitRecorder
-from ..stream.status import GpsdWatcher
+from ..stream.status import GpsdWatcher, describe_storage
 from ..stream.testcalls import distance_m
 from ..stream.wfbstats import WfbReceiver, find_adapter
 from .surveyview import SurveyWindow
@@ -389,7 +389,7 @@ class FieldTest(QMainWindow):
         left.addWidget(box("Audio stream", [("pkts", "Packets"), ("loss", "Loss"), ("late", "Too late"),
                                             ("latency", "Latency"), ("test", "Test call"), ("statusage", "Last status")]))
         left.addWidget(box("Buoy power", [("volts", "Core voltage"), ("throttled", "Power flags"),
-                                          ("temp", "Temperature"), ("load", "CPU load"), ("disk", "Disk free"),
+                                          ("temp", "Temperature"), ("load", "CPU load"), ("disk", "Recording to"),
                                           ("rec", "Recorder")]))
         gps_box = box("Buoy GPS, clock and radio", [("fix", "Fix"), ("pos", "Position"), ("dist", "Distance"),
                                                      ("sync", "Clock"), ("radio", "Radio")])
@@ -904,7 +904,8 @@ class FieldTest(QMainWindow):
                 self._set(b, "temp", f"{pi['temp']:.1f} °C", "ok" if pi["temp"] < 60 else "warn" if pi["temp"] < 75 else "bad")
                 row["temp"] = pi["temp"]
             self._set(b, "load", f"{pi.get('load', '-')}")
-            self._set(b, "disk", f"{st['disk_gb']:.1f} GB" if "disk_gb" in st else "-")
+            store_text, store_ok = describe_storage(st)
+            self._set(b, "disk", store_text, "ok" if store_ok else "bad")
             self._set(b, "rec", f"file {rec_.get('file', '-')}, {rec_.get('xruns', 0)} overruns" if rec_ else "no audio",
                       "ok" if rec_ and not rec_.get("xruns") else "bad")
             mode = gps.get("mode", 0)
