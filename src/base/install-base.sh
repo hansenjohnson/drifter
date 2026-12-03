@@ -15,6 +15,7 @@
 #   app on port 80, which also receives and records the stream) and drifterbase-wifi.service
 #   (wifi-fallback.sh), all enabled and restarted so they run the new code. drifterbase-web replaces
 #   drifterbase-rx.service (tdoa-stream-rx), which is removed.
+# - GPS (gps-setup.sh): gpsd and chrony for the Adafruit Ultimate GPS HAT, position and PPS time
 # The radio itself (driver, wfb-ng, monitor mode) comes from install-wfb.sh --boat (push-base.sh --provision).
 
 set -euo pipefail
@@ -83,6 +84,14 @@ import json, sys
 h = json.load(sys.stdin).get("hotspot") or {}
 print("  network %s, password %s, then http://10.42.0.1/" % (h.get("ssid"), h.get("psk")))'
 
+# GPS HAT: position and time (gpsd, chrony with PPS); a reboot loads the serial port and PPS
+chmod +x gps-setup.sh
+set +e
+sudo ./gps-setup.sh
+GPS_RC=$?
+set -e
+[ "$GPS_RC" -eq 0 ] || [ "$GPS_RC" -eq 10 ] || { echo "gps-setup.sh failed (exit $GPS_RC)" >&2; exit 1; }
+
 echo "== Services"
 chmod +x wfb-rx.sh install-base.sh wifi-fallback.sh
 if [ -f /etc/systemd/system/drifterbase-rx.service ]; then  # replaced by drifterbase-web (both use UDP 5600)
@@ -98,3 +107,4 @@ sudo systemctl restart $SERVICES
 sync
 echo "Done: http://$(hostname).local/"
 echo "Check with: systemctl status drifterbase-wfb-rx drifterbase-web drifterbase-wifi; journalctl -u drifterbase-wifi"
+[ "$GPS_RC" -ne 10 ] || echo "Reboot to finish the GPS setup (or power off now to fit the GPS HAT): sudo reboot"

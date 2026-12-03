@@ -54,6 +54,7 @@ async function refreshBase() {
     b.host,
     b.ips && b.ips.length ? b.ips.join(", ") : null,
     r ? `listening on channel ${r.ch}` : "no radio adapter",
+    baseGpsText(b),
     b.disk_gb != null ? `${b.disk_gb} GB free` : null,
     b.pi && b.pi.temp != null ? `${b.pi.temp.toFixed(0)} °C` : null,
   ].filter(Boolean).join(" · ");

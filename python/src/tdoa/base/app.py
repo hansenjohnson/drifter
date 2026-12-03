@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import math
 import os
 import shutil
 import socket
@@ -40,12 +41,36 @@ def local_ips() -> list[str]:
     return [a for a in out.split() if "." in a and not a.startswith("127.")]
 
 
-def base_info(hub: Hub, version_file: str | None) -> dict:
+def range_bearing(lat1: float, lon1: float, lat2: float, lon2: float) -> tuple[float, float]:
+    """Distance (m) and initial bearing (degrees true) from point 1 to point 2."""
+    p1, p2, dl = math.radians(lat1), math.radians(lat2), math.radians(lon2 - lon1)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    d = 2 * 6371008.8 * math.asin(math.sqrt(a))
+    b = math.degrees(math.atan2(math.sin(dl) * math.cos(p2),
+                                math.cos(p1) * math.sin(p2) - math.sin(p1) * math.cos(p2) * math.cos(dl)))
+    return d, b % 360
+
+
+def fixed(gps: dict | None, max_age: float = 15.0) -> bool:
+    return bool(gps) and gps.get("mode", 0) >= 2 and "lat" in gps and gps.get("age", 0) <= max_age
+
+
+def with_range(summary: dict, base_gps: dict | None) -> dict:
+    """Add the drifter's distance and bearing from the base station, when both have a position."""
+    g = summary.get("gps")
+    if fixed(base_gps) and g and g.get("mode", 0) >= 2 and "lat" in g:
+        d, b = range_bearing(base_gps["lat"], base_gps["lon"], g["lat"], g["lon"])
+        summary["from_base"] = {"m": round(d), "bearing": round(b)}
+    return summary
+
+
+def base_info(hub: Hub, version_file: str | None, gps=None) -> dict:
     radio = S.wfb_radio()
     out = {"host": socket.gethostname(), "time": time.time(), "up": S.uptime_s(),
            "version": S.code_version(version_file) if version_file else None,
            "radio": None if radio is None else {k: radio.get(k) for k in ("if", "ch", "power", "mode")},
-           "pi": S.pi_health() or None, "port": hub.port, "ips": local_ips()}
+           "pi": S.pi_health() or None, "port": hub.port, "ips": local_ips(),
+           "gps": gps.summary() if gps else None, "clock": S.chrony()}
     if hub.out_dir:
         try:
             out["disk_gb"] = round(shutil.disk_usage(hub.out_dir).free / 1e9, 1)
@@ -55,8 +80,9 @@ def base_info(hub: Hub, version_file: str | None) -> dict:
 
 
 def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] | None = None,
-               background: bool = True, wifi_sync: wifi.WifiSync | None = None) -> FastAPI:
-    """background: keep checking which buoys are reachable, and sync their Wi-Fi networks."""
+               background: bool = True, wifi_sync: wifi.WifiSync | None = None, gps=None) -> FastAPI:
+    """background: keep checking which buoys are reachable, and sync their Wi-Fi networks.
+    gps: the base station's own GPS (status.GpsdWatcher), for its position and each buoy's range."""
     sync = wifi_sync or wifi.WifiSync(hub)
     tasks: set[asyncio.Task] = set()
 
@@ -186,15 +212,16 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
     @app.get("/api/units")
     async def units():
         now = time.time()
-        return {"time": now, "units": [hub.summary(u, now) for u in hub.units()]}
+        base_gps = gps.summary() if gps else None
+        return {"time": now, "units": [with_range(hub.summary(u, now), base_gps) for u in hub.units()]}
 
     @app.get("/api/units/{unit}")
     async def unit(unit: str):
-        return hub.summary(known(unit))
+        return with_range(hub.summary(known(unit)), gps.summary() if gps else None)
 
     @app.get("/api/base")
     async def base():
-        return await asyncio.to_thread(base_info, hub, version_file)
+        return await asyncio.to_thread(base_info, hub, version_file, gps)
 
     @app.get("/api/units/{unit}/settings")
     async def get_settings(unit: str):
@@ -269,7 +296,9 @@ def main(argv: list[str] | None = None) -> int:
     units = [u for u in a.units.replace(",", " ").split() if u]
     hub = Hub(units, a.out, a.wfb_logs, port=a.stream_port, latency_s=a.latency).start()
     radio_cmd = ["sudo", "-n", a.radio_script] if os.path.exists(a.radio_script) else None
-    app = create_app(hub, a.version_file, radio_cmd)
+    gps = S.GpsdWatcher()  # the base station's GPS HAT, through gpsd (if it is running)
+    gps.start()
+    app = create_app(hub, a.version_file, radio_cmd, gps=gps)
     try:
         uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
     finally:

@@ -21,6 +21,24 @@ function duration(s) {
   return `${(s / 86400).toFixed(1)} days`;
 }
 
+function distance(m) {
+  return m < 1000 ? `${m} m` : `${(m / 1000).toFixed(m < 10000 ? 2 : 1)} km`;
+}
+
+function compass(deg) {
+  return ["N", "NE", "E", "SE", "S", "SW", "W", "NW"][Math.round(deg / 45) % 8];
+}
+
+// the base station's own GPS and clock, for the page header
+function baseGpsText(b) {
+  const g = b.gps, c = b.clock;
+  const parts = [];
+  if (g) parts.push(g.mode >= 2 ? `GPS ${g.mode}D fix${g.sats ? ` (${g.sats[0]} sats)` : ""}` : "GPS: no fix");
+  else parts.push("no GPS");
+  if (c) parts.push(c.locked ? "clock PPS-locked" : c.leap === "Normal" ? `clock from ${c.ref === "PPS" ? "PPS" : "network"}` : "clock not set");
+  return parts.join(", ");
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, opts.body === undefined ? opts : {
     ...opts, method: opts.method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts.body),
@@ -63,6 +81,7 @@ function unitRows(u, full) {
     const sats = g.sats ? `, ${g.sats[0]}/${g.sats[1]} satellites` : "";
     const pos = g.lat != null ? `<br><span class="dim">${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}</span>` : "";
     rows.push(["GPS", fix + sats + pos]);
+    if (u.from_base) rows.push(["From base", `${distance(u.from_base.m)} ${compass(u.from_base.bearing)} <span class="dim">(${u.from_base.bearing}°)</span>`]);
   } else {
     rows.push(["GPS", "-"]);
   }

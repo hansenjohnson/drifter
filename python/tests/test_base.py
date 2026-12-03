@@ -489,3 +489,36 @@ def test_wifi_api(hub, monkeypatch):
         assert client.post("/api/wifi/hotspot", json={"password": "new-hotspot-pw"}).status_code == 200
         assert wait_for(lambda: any(p.get("psk") == "new-hotspot-pw" for p in d2.p.values()))
         assert client.post("/api/wifi/sync", json={}).json()["done"] == {"2": ["no change"]}
+
+
+# --- the base station's own GPS -----------------------------------------------------------------
+
+def test_range_bearing():
+    d, b = A.range_bearing(42.0, -71.0, 42.01, -71.0)  # 0.01° north
+    assert d == pytest.approx(1112, abs=2) and b == pytest.approx(0, abs=0.01)
+    d, b = A.range_bearing(42.0, -71.0, 42.0, -70.99)  # east
+    assert d == pytest.approx(826, abs=2) and b == pytest.approx(90, abs=0.01)
+    assert A.range_bearing(42.0, -71.0, 41.99, -71.01)[1] == pytest.approx(216.6, abs=0.2)  # south-west
+
+
+class FakeGps:
+    def __init__(self, fix):
+        self.fix = fix
+
+    def summary(self):
+        return self.fix
+
+
+def test_base_gps_and_drifter_range(hub):
+    send(hub.port, status={**STATUS, "gps": {"mode": 3, "lat": 42.01, "lon": -71.0, "sats": [8, 10]}})
+    assert wait_for(lambda: "7" in hub.rx.status)
+    gps = FakeGps({"mode": 3, "lat": 42.0, "lon": -71.0, "age": 0.5, "sats": [9, 12]})
+    with TestClient(A.create_app(hub, background=False, gps=gps)) as client:
+        assert client.get("/api/base").json()["gps"]["sats"] == [9, 12]
+        u = client.get("/api/units/7").json()
+        assert u["from_base"]["bearing"] == 0 and abs(u["from_base"]["m"] - 1112) <= 2
+        assert "from_base" not in client.get("/api/units/2").json()  # never heard: no position
+        gps.fix = {"mode": 1, "age": 0.5}  # the base station has lost its fix
+        assert "from_base" not in client.get("/api/units/7").json()
+    with TestClient(A.create_app(hub, background=False)) as client:  # no GPS at all
+        assert client.get("/api/base").json()["gps"] is None and "from_base" not in client.get("/api/units/7").json()
