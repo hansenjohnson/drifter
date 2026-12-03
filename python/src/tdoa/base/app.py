@@ -2,7 +2,8 @@
 
     tdoa-base --units 2,3 --out ~/data/stream --wfb-logs ~/.cache/drifter/wfb --port 80
 
-Receives and records every buoy (replacing tdoa-stream-rx there) and serves, at http://drifterbase.local/:
+Receives and records every buoy (replacing tdoa-stream-rx there; plus metrics.csv, a row per buoy per
+second as the field test GUI records: see hub.py) and serves, at http://drifterbase.local/:
   /            every buoy's connection status at a glance, and the radio channel
   /unit/<U>    one buoy: details, live audio, settings and restarts
   /settings    the base station's Wi-Fi networks (synced to every buoy) and its hotspot
@@ -341,6 +342,7 @@ def main(argv: list[str] | None = None) -> int:
     radio_cmd = ["sudo", "-n", a.radio_script] if os.path.exists(a.radio_script) else None
     gps = S.GpsdWatcher()  # the base station's GPS HAT, through gpsd (if it is running)
     gps.start()
+    hub.rx_gps = gps  # metrics.csv: each buoy's distance from the base station
     app = create_app(hub, a.version_file, radio_cmd, gps=gps, map_dir=a.map_dir)
     try:
         uvicorn.run(app, host=a.host, port=a.port, log_level="warning")

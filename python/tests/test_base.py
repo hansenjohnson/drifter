@@ -569,3 +569,67 @@ def test_chart_tile_ranges():
     assert ct.tms_y(15, 11958) == 2 ** 15 - 1 - 11958 and ct.tms_y(15, ct.tms_y(15, 7)) == 7
     t = list(ct.tiles((-70.30, 43.62, -70.20, 43.68), 2, 13))
     assert len(t) == len(set(t)) == 23 and min(z for z, _, _ in t) == 2
+
+
+def test_hub_writes_metrics_csv_like_the_field_test_gui(hub, tmp_path):
+    import csv
+
+    from tdoa import linkreport
+    from tdoa.stream.metrics import METRICS_FIELDS
+
+    class FakeGps:  # the base station's GPS: 0.01 deg (~1.1 km) north of the buoy
+        def summary(self):
+            return {"mode": 3, "age": 0.5, "lat": 42.37, "lon": -71.05}
+
+    hub.rx_gps = FakeGps()
+    send(hub.port, audio_packets(1.0), STATUS)
+    hub.links["2"].feed(ANT)  # drifter 2's radio statistics (wfb-rx.sh's log)
+    hub.links["2"].feed(PKT)
+    path = tmp_path / "stream" / "metrics.csv"
+
+    def rows():
+        with open(path, newline="") as f:
+            return list(csv.DictReader(f))
+    assert wait_for(lambda: any(r["unit"] == "7" and r["pkts"] not in ("", "0") for r in rows()) and
+                    any(r["unit"] == "2" and r["frames"] for r in rows()), timeout=6)
+    assert path.read_text().splitlines()[0] == ",".join(METRICS_FIELDS)
+    r7 = next(r for r in rows() if r["unit"] == "7" and r["pkts"] not in ("", "0"))
+    assert int(r7["lost"]) == 0 and float(r7["stream_loss_pct"]) == 0 and float(r7["latency_ms"]) > 0
+    assert float(r7["buoy_lat"]) == 42.36 and float(r7["laptop_lat"]) == 42.37
+    assert float(r7["distance_m"]) == pytest.approx(1112, abs=5)
+    assert r7["channel"] == "165" and r7["tx_power"] == "30" and float(r7["temp"]) == 51.0
+    r2 = next(r for r in rows() if r["unit"] == "2" and r["frames"])
+    assert (r2["frames"], r2["frags"], r2["frags_lost"], r2["fec_recovered"], r2["lost_after_fec"]) == \
+        ("74", "72", "3", "2", "0")
+    assert (r2["rssi"], r2["rssi_min"], r2["snr"], r2["mcs"]) == ("-33", "-34", "29", "1")
+    assert float(r2["raw_loss_pct"]) == pytest.approx(100 * 3 / 72)
+    assert all(r["unit"] in ("2", "3", "7") for r in rows())  # every drifter every second, heard or not
+    # wfb_rx's raw statistics are kept too, with the base station's time
+    raw = (tmp_path / "stream" / "wfb" / "rx-port2.log").read_text().splitlines()
+    assert raw[0].split("\t", 1)[1] == ANT.rstrip("\n") and float(raw[0].split("\t")[0]) > 1.7e9
+    # and tdoa-linkreport reads it as it reads the GUI's
+    rep = linkreport.report(linkreport.load([str(path)]), 500)
+    assert "unit 7:" in rep and "1000-1500 m" in rep.split("unit 7:")[1].split("unit")[0]
+
+
+def test_metrics_path_keeps_an_older_layout(tmp_path):
+    (tmp_path / "metrics.csv").write_text("time,unit,something_else\n")
+    assert Hub._metrics_path(str(tmp_path)).startswith(str(tmp_path / "metrics-"))
+    (tmp_path / "metrics.csv").unlink()
+    assert Hub._metrics_path(str(tmp_path)) == str(tmp_path / "metrics.csv")
+
+
+def test_link_tail_takes_the_fec_block_size_from_earlier_in_the_log(tmp_path):
+    log = tmp_path / "rx-port7.log"
+    log.write_text("1\tSESSION\t5:1:8:12\n" + ANT + PKT + "2\tSESSION\t6:1:20:30\n" + ANT + PKT)
+    t = LinkTail(str(log), 7)
+    t.start()
+    try:
+        with open(log, "a") as f:
+            assert wait_for(lambda: t.parser.fec == (20, 30))  # the last session's, before reading on
+            f.write(ANT + PKT)
+            f.flush()
+            assert wait_for(lambda: t.latest is not None)
+        assert t.latest.fec == (20, 30)
+    finally:
+        t.stop.set()

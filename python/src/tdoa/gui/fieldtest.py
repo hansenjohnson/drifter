@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
 from ..stream import testcalls
+from ..stream.metrics import METRICS_FIELDS
 from ..stream.rx import DEFAULT_PLAY_CMD, Player, Receiver, UnitRecorder
 from ..stream.status import GpsdWatcher, describe_storage
 from ..stream.testcalls import distance_m
@@ -56,11 +57,6 @@ REPO = Path(__file__).resolve().parents[4]
 THROTTLE_BITS = {0: "UNDER-VOLTAGE now", 1: "frequency capped now", 2: "THROTTLED now", 3: "soft temp limit now",
                  16: "under-voltage since boot", 17: "freq capped since boot", 18: "throttled since boot",
                  19: "soft temp limit since boot"}
-METRICS_FIELDS = ["time", "unit", "dt", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
-                  "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",
-                  "stream_loss_pct", "late", "latency_ms", "test_pkts", "fec_k", "fec_n", "mcs", "core_volts",
-                  "throttled", "temp", "tx_power", "channel", "rx_channel",
-                  "buoy_lat", "buoy_lon", "laptop_lat", "laptop_lon", "ref_lat", "ref_lon", "distance_m"]
 # wfb channels offered in the window (wfb-radio.sh --channel accepts a few more); US, no radar detection
 CHANNELS = (1, 6, 11, 149, 153, 157, 161, 165)
 COLORS = {"ok": "#2e7d32", "warn": "#ef6c00", "bad": "#c62828", "dim": "#757575"}

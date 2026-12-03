@@ -3,6 +3,10 @@
 Hub runs the stream Receiver (UDP 5600, fed by wfb_rx), and in its own thread:
   - records each unit's audio, timing, status.jsonl and stats.csv to the output directory, exactly
     as tdoa-stream-rx --out does (which it replaces on the base station)
+  - writes metrics.csv: a row per unit per second with the radio link, audio stream, buoy health and
+    distance from the base station, the same columns as the field test GUI's (tdoa.stream.metrics), so
+    tdoa-linkreport reads it; and keeps wfb_rx's raw statistics in wfb/rx-port<N>.log, each line
+    prefixed with the base station's time (wfb-rx.sh's own log starts afresh when it restarts)
   - keeps per-unit rates (packets/s, loss, latency) over the last few seconds
   - hands each unit's audio to its live listeners (the web app's audio websockets)
 LinkTail follows wfb-rx.sh's per-port log for each buoy's radio statistics (signal, error correction).
@@ -22,14 +26,19 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..stream.metrics import (METRICS_FIELDS, link_fields, position_fields, status_fields,
+                              stream_fields)
 from ..stream.rx import Block, Receiver, UnitRecorder, UnitStats
-from ..stream.status import describe_storage
+from ..stream.status import describe_storage, wfb_radio
 from ..stream.wfbstats import LinkSecond, WfbReceiver
 
 LINK_LOST_S = 15.0       # nothing heard (audio or status) for this long: the radio link is down
 RATE_INTERVAL_S = 2.0    # rates are updated this often ...
 RATE_WINDOW_S = 10.0     # ... over this window: the radio's error correction delivers audio in bursts
 STATS_CSV_INTERVAL_S = 60.0
+METRICS_INTERVAL_S = 1.0  # metrics.csv: a row per unit this often, as the field test GUI
+RX_CHANNEL_EVERY = 5      # look up the base station's own channel every this many metrics rows
+GPS_MAX_AGE_S = 15.0
 
 
 @dataclass
@@ -46,18 +55,41 @@ class Rates:
 class LinkTail(threading.Thread):
     """Follows one buoy's wfb_rx statistics log (wfb-rx.sh writes rx-port<N>.log) for its radio link."""
 
-    def __init__(self, path: str, radio_port: int):
+    def __init__(self, path: str, radio_port: int, archive: str | None = None):
+        """archive: also append every line here, prefixed with the time it was read."""
         super().__init__(daemon=True, name=f"link-{radio_port}")
         self.path = path
-        self.parser = WfbReceiver("", radio_port)  # only its line parser is used
+        self.parser = WfbReceiver("", radio_port)  # only its line parser (and its last hour of seconds)
         self.latest: LinkSecond | None = None
         self.latest_at = 0.0
         self.stop = threading.Event()
+        self.archive = None
+        if archive:
+            os.makedirs(os.path.dirname(archive), exist_ok=True)
+            self.archive = open(archive, "a", buffering=1)  # line buffered
 
     def feed(self, line: str, now: float | None = None) -> None:
+        now = time.time() if now is None else now
+        if self.archive:
+            text = line.rstrip("\n")
+            self.archive.write(f"{now:.3f}\t{text}\n")
         s = self.parser.feed(line, now)
         if s is not None:
             self.latest, self.latest_at = s, s.t
+
+    def catch_up(self, f) -> None:
+        """Starting part way through the log: take the transmitter's FEC block size from its last SESSION
+        line (wfb_rx only prints one when a session starts)."""
+        last = None
+        for line in f:
+            if "\tSESSION\t" in line:
+                last = line
+        if last:
+            self.parser.feed(last)
+
+    def since(self, t: float) -> list[LinkSecond]:
+        """The statistics reports read after time t."""
+        return self.parser.since(t)
 
     def run(self) -> None:
         f, ino, pos = None, None, 0
@@ -69,6 +101,8 @@ class LinkTail(threading.Thread):
                         f.close()
                     f, ino = open(self.path), st.st_ino
                     pos = st.st_size if pos == 0 and self.latest is None else 0  # first time: from the end
+                    if pos:
+                        self.catch_up(f)
                     f.seek(pos)
                 line = f.readline()
                 if line.endswith("\n"):
@@ -118,11 +152,13 @@ class Hub:
         if wfb_log_dir:
             for u in self.expected:
                 if u.isdigit():
-                    self.links[u] = LinkTail(os.path.join(wfb_log_dir, f"rx-port{u}.log"), int(u))
+                    self.links[u] = LinkTail(os.path.join(wfb_log_dir, f"rx-port{u}.log"), int(u),
+                                             os.path.join(out_dir, "wfb", f"rx-port{u}.log") if out_dir else None)
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._threads: list[threading.Thread] = []
-        self.status_f = self.stats_f = self.stats_w = None
+        self.status_f = self.stats_f = self.stats_w = self.metrics_f = self.metrics_w = None
+        self.rx_gps = None  # the base station's GPS (status.GpsdWatcher), for each buoy's distance
         if out_dir:
             os.makedirs(out_dir, exist_ok=True)
             self.status_f = open(os.path.join(out_dir, "status.jsonl"), "a")
@@ -131,6 +167,22 @@ class Hub:
             if self.stats_f.tell() == 0:
                 self.stats_w.writerow(["time", "unit", "received", "lost", "late", "duplicate", "gap_samples",
                                        "sessions", "kbps", "latency_ms_median", "latency_ms_max", "test"])
+            self.metrics_f = open(self._metrics_path(out_dir), "a", newline="")
+            self.metrics_w = csv.DictWriter(self.metrics_f, fieldnames=METRICS_FIELDS, extrasaction="ignore")
+            if self.metrics_f.tell() == 0:
+                self.metrics_w.writeheader()
+
+    @staticmethod
+    def _metrics_path(out_dir: str) -> str:
+        """out_dir/metrics.csv, or metrics-<time>.csv if that one has other columns (an older version's)."""
+        path = os.path.join(out_dir, "metrics.csv")
+        try:
+            with open(path) as f:
+                head = f.readline().strip()
+        except OSError:
+            return path
+        return path if head in ("", ",".join(METRICS_FIELDS)) else \
+            os.path.join(out_dir, f"metrics-{time.strftime('%Y%m%d-%H%M%S')}.csv")
 
     @property
     def port(self) -> int:
@@ -138,7 +190,7 @@ class Hub:
 
     def start(self) -> "Hub":
         self.rx.start()
-        for target, name in ((self._run, "hub"), (self._rates_loop, "rates")):
+        for target, name in ((self._run, "hub"), (self._rates_loop, "rates"), (self._metrics_loop, "metrics")):
             th = threading.Thread(target=target, daemon=True, name=name)
             th.start()
             self._threads.append(th)
@@ -156,9 +208,12 @@ class Hub:
         self._drain()
         for r in self.recorders.values():
             r.close()
-        for f in (self.status_f, self.stats_f):
+        for f in (self.status_f, self.stats_f, self.metrics_f):
             if f:
                 f.close()
+        for t in self.links.values():
+            if t.archive:
+                t.archive.close()
 
     # --- receiving thread -----------------------------------------------------------
 
@@ -241,6 +296,51 @@ class Hub:
                                    f"{1e3 * lat[len(lat) // 2]:.1f}" if lat else "", f"{1e3 * lat[-1]:.1f}" if lat else "",
                                    s.test - p.test])
         self.stats_f.flush()
+
+    # --- metrics.csv --------------------------------------------------------------------
+
+    def rx_position(self) -> tuple[float, float] | None:
+        g = self.rx_gps.summary() if self.rx_gps else None
+        if g and g.get("mode", 0) >= 2 and "lat" in g and g.get("age", 0) <= GPS_MAX_AGE_S:
+            return g["lat"], g["lon"]
+        return None
+
+    def metrics_rows(self, now: float, dt: float, since: float, stats: dict[str, UnitStats],
+                     prev: dict[str, UnitStats], rx_channel: int | None) -> list[dict]:
+        """A metrics.csv row per unit for the last dt seconds, as the field test GUI's."""
+        pos = self.rx_position()
+        rows = []
+        for u in self.units():
+            row = {"time": round(now, 3), "unit": u, "dt": round(dt, 3), "rx_channel": rx_channel}
+            if u in self.links:
+                row.update(link_fields(self.links[u].since(since)))
+            row.update(stream_fields(stats.get(u), prev.get(u)))
+            st = self.rx.status.get(u, (None, None))[0]
+            row.update(status_fields(st))
+            fec = ((st or {}).get("radio") or {}).get("fec")
+            if "fec_k" not in row and fec:  # no SESSION line seen yet: the block size the buoy reports
+                row.update(fec_k=fec[0], fec_n=fec[1])
+            row.update(position_fields(row, pos))
+            rows.append(row)
+        return rows
+
+    def _metrics_loop(self) -> None:
+        last, prev, n, rx_channel = time.time(), self.rx.stats(), 0, None
+        while not self._stop.wait(max(0.0, last + METRICS_INTERVAL_S - time.time())):
+            now = time.time()
+            if n % RX_CHANNEL_EVERY == 0:  # iw takes a few ms
+                radio = wfb_radio()
+                rx_channel = radio.get("ch") if radio else None
+            n += 1
+            stats = self.rx.stats()
+            try:
+                rows = self.metrics_rows(now, now - last, last, stats, prev, rx_channel)
+                if self.metrics_w:
+                    self.metrics_w.writerows(rows)
+                    self.metrics_f.flush()
+            except Exception as e:  # never stop recording the metrics over one bad row
+                print(f"metrics.csv: {e!r}", flush=True)
+            last, prev = now, stats
 
     # --- listeners --------------------------------------------------------------------
 
