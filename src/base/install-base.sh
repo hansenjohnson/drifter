@@ -8,9 +8,13 @@
 # - base.env (kept if present, new settings added): radio ports, drifters to show, where to save the stream
 # - an ssh key (~/.ssh/id_ed25519) for the web app to change the drifters' settings; push-base.sh
 #   copies its public half back to the laptop, and push.sh installs it on each drifter
-# - drifterbase-wfb-rx.service (wfb_rx per radio port) and drifterbase-web.service (tdoa-base: the
-#   web app on port 80, which also receives and records the stream), both enabled and restarted so
-#   they run the new code. It replaces drifterbase-rx.service (tdoa-stream-rx), which is removed.
+# - the hotspot (NetworkManager profile drifterbase-hotspot: network "drifterbase", a generated
+#   password, 10.42.0.1), used by wifi-fallback.sh when no saved network is in range; its password is
+#   printed below and shown on the web app's settings page (http://drifterbase.local/settings)
+# - drifterbase-wfb-rx.service (wfb_rx per radio port), drifterbase-web.service (tdoa-base: the web
+#   app on port 80, which also receives and records the stream) and drifterbase-wifi.service
+#   (wifi-fallback.sh), all enabled and restarted so they run the new code. drifterbase-web replaces
+#   drifterbase-rx.service (tdoa-stream-rx), which is removed.
 # The radio itself (driver, wfb-ng, monitor mode) comes from install-wfb.sh --boat (push-base.sh --provision).
 
 set -euo pipefail
@@ -63,17 +67,34 @@ else
     echo "  have ~/.ssh/id_ed25519"
 fi
 
+echo "== Hotspot (when no saved network is in range)"
+WIFI_NM="$DIR/python/src/tdoa/base/wifi_nm.py"
+if ! nmcli -t -f NAME con show | grep -qxF drifterbase-hotspot; then
+    pw=$(python3 -c 'import secrets; a = "abcdefghjkmnpqrstuvwxyz23456789"
+print("-".join("".join(secrets.choice(a) for _ in range(4)) for _ in range(3)))')
+    printf '{"cmd": "hotspot", "ssid": "drifterbase", "psk": "%s"}' "$pw" | sudo python3 "$WIFI_NM"
+    echo
+fi
+# the web app's name on the hotspot, for phones that don't look up .local names themselves
+sudo install -d /etc/NetworkManager/dnsmasq-shared.d
+echo "address=/$(hostname).local/10.42.0.1" | sudo tee /etc/NetworkManager/dnsmasq-shared.d/drifterbase.conf > /dev/null
+echo '{"cmd": "list", "secrets": true}' | sudo python3 "$WIFI_NM" | python3 -c '
+import json, sys
+h = json.load(sys.stdin).get("hotspot") or {}
+print("  network %s, password %s, then http://10.42.0.1/" % (h.get("ssid"), h.get("psk")))'
+
 echo "== Services"
-chmod +x wfb-rx.sh install-base.sh
+chmod +x wfb-rx.sh install-base.sh wifi-fallback.sh
 if [ -f /etc/systemd/system/drifterbase-rx.service ]; then  # replaced by drifterbase-web (both use UDP 5600)
     sudo systemctl disable --now --quiet drifterbase-rx.service || true
     sudo rm -f /etc/systemd/system/drifterbase-rx.service
     echo "  removed drifterbase-rx (replaced by drifterbase-web)"
 fi
-sudo install -m 644 drifterbase-wfb-rx.service drifterbase-web.service /etc/systemd/system/
+SERVICES="drifterbase-wfb-rx.service drifterbase-web.service drifterbase-wifi.service"
+sudo install -m 644 $SERVICES /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --quiet drifterbase-wfb-rx.service drifterbase-web.service
-sudo systemctl restart drifterbase-wfb-rx.service drifterbase-web.service
+sudo systemctl enable --quiet $SERVICES
+sudo systemctl restart $SERVICES
 sync
 echo "Done: http://$(hostname).local/"
-echo "Check with: systemctl status drifterbase-wfb-rx drifterbase-web; journalctl -u drifterbase-web -f"
+echo "Check with: systemctl status drifterbase-wfb-rx drifterbase-web drifterbase-wifi; journalctl -u drifterbase-wifi"

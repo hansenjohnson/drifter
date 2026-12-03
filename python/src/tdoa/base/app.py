@@ -5,6 +5,7 @@
 Receives and records every buoy (replacing tdoa-stream-rx there) and serves, at http://drifterbase.local/:
   /            every buoy's connection status at a glance, and the radio channel
   /unit/<U>    one buoy: details, live audio, settings and restarts
+  /settings    the base station's Wi-Fi networks (synced to every buoy) and its hotspot
 JSON under /api/, live audio as int16 PCM on the websocket /ws/audio/<U>.
 """
 
@@ -15,6 +16,7 @@ import asyncio
 import os
 import shutil
 import socket
+import subprocess
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -24,10 +26,18 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
 from ..stream import status as S
-from . import control
+from . import control, wifi
 from .hub import Hub
 
 STATIC = Path(__file__).parent / "static"
+
+
+def local_ips() -> list[str]:
+    try:
+        out = subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [a for a in out.split() if "." in a and not a.startswith("127.")]
 
 
 def base_info(hub: Hub, version_file: str | None) -> dict:
@@ -35,7 +45,7 @@ def base_info(hub: Hub, version_file: str | None) -> dict:
     out = {"host": socket.gethostname(), "time": time.time(), "up": S.uptime_s(),
            "version": S.code_version(version_file) if version_file else None,
            "radio": None if radio is None else {k: radio.get(k) for k in ("if", "ch", "power", "mode")},
-           "pi": S.pi_health() or None, "port": hub.port}
+           "pi": S.pi_health() or None, "port": hub.port, "ips": local_ips()}
     if hub.out_dir:
         try:
             out["disk_gb"] = round(shutil.disk_usage(hub.out_dir).free / 1e9, 1)
@@ -45,12 +55,32 @@ def base_info(hub: Hub, version_file: str | None) -> dict:
 
 
 def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] | None = None,
-               watch_reachability: bool = True) -> FastAPI:
+               background: bool = True, wifi_sync: wifi.WifiSync | None = None) -> FastAPI:
+    """background: keep checking which buoys are reachable, and sync their Wi-Fi networks."""
+    sync = wifi_sync or wifi.WifiSync(hub)
+    tasks: set[asyncio.Task] = set()
+
+    def soon(coro) -> None:  # run after answering (a sync takes a while; a removal may cut us off)
+        t = asyncio.create_task(coro)
+        tasks.add(t)
+        t.add_done_callback(tasks.discard)
+
+    async def sync_quietly(delay: float = 0.0, then=None) -> None:
+        await asyncio.sleep(delay)
+        try:
+            if then:
+                await then
+            await sync.sync_all()
+        except wifi.WifiError:
+            pass
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        tasks = [asyncio.create_task(control.watch_reachability(hub))] if watch_reachability else []
+        if background:
+            soon(control.watch_reachability(hub))
+            soon(sync.loop())
         yield
-        for t in tasks:
+        for t in list(tasks):
             t.cancel()
 
     app = FastAPI(title="Drifter base station", lifespan=lifespan)
@@ -69,6 +99,89 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
     async def unit_page(unit: str):
         known(unit)
         return FileResponse(STATIC / "unit.html")
+
+    @app.get("/settings", include_in_schema=False)
+    async def settings_page():
+        return FileResponse(STATIC / "settings.html")
+
+    # --- Wi-Fi ---------------------------------------------------------------------------
+
+    def wifi_fail(e: wifi.WifiError):
+        msg = str(e)
+        raise HTTPException(400 if "must be" in msg or "choose another" in msg or "enterprise" in msg else 503, msg)
+
+    async def state(secrets: bool = False) -> dict:
+        try:
+            return await sync.state(secrets)
+        except wifi.WifiError as e:
+            wifi_fail(e)
+
+    @app.get("/api/wifi")
+    async def get_wifi():
+        st = await state(secrets=True)
+        nets = wifi.desired(st)
+        return {**wifi.public(st), "drifters": sync.unit_status(wifi.fingerprint(nets) if nets else None)}
+
+    @app.post("/api/wifi/networks")
+    async def add_network(body: dict = Body(...)):
+        st = await state()
+        hs = st.get("hotspot") or {}
+        if body.get("ssid") == hs.get("ssid"):
+            raise HTTPException(400, "that is the base station's own hotspot")
+        try:
+            r = await sync.local({"cmd": "add", "ssid": body.get("ssid"), "psk": body.get("password") or "",
+                                  "priority": int(body.get("priority") or 0)})
+        except wifi.WifiError as e:
+            wifi_fail(e)
+        soon(sync_quietly())
+        return {"done": r["changed"] or ["no change"]}
+
+    @app.delete("/api/wifi/networks/{ssid}")
+    async def remove_network(ssid: str):
+        st = await state()
+        mine = [n for n in st["networks"] if n["ssid"] == ssid and n["managed"]]
+        if not mine:
+            raise HTTPException(404, f"no saved network {ssid}")
+        if any(n["active"] for n in mine):
+            # the base station is on it, maybe so is whoever asked: answer first, then remove it
+            soon(sync_quietly(2.0, sync.local({"cmd": "remove", "ssid": ssid})))
+            return {"done": [f"removing {ssid}: the base station will move to another saved network, "
+                             "or start its hotspot"], "deferred": True}
+        try:
+            r = await sync.local({"cmd": "remove", "ssid": ssid})
+        except wifi.WifiError as e:
+            wifi_fail(e)
+        soon(sync_quietly())
+        return {"done": r["changed"]}
+
+    @app.post("/api/wifi/hotspot")
+    async def set_hotspot(body: dict = Body(...)):
+        st = await state()
+        hs = st.get("hotspot") or {}
+        ssid = body.get("ssid") or hs.get("ssid") or "drifterbase"
+        try:
+            r = await sync.local({"cmd": "hotspot", "ssid": ssid, "psk": body.get("password")})
+        except wifi.WifiError as e:
+            wifi_fail(e)
+        soon(sync_quietly())
+        return {"done": r["changed"]}
+
+    @app.post("/api/wifi/retry")
+    async def retry_wifi():
+        try:
+            await wifi.retry_now()
+        except wifi.WifiError as e:
+            wifi_fail(e)
+        return {"done": ["looking for saved networks: the hotspot stops for up to a minute"]}
+
+    @app.post("/api/wifi/sync")
+    async def sync_now():
+        try:
+            done = await sync.sync_all(force=True)
+        except wifi.WifiError as e:
+            wifi_fail(e)
+        return {"done": {u: (st.get("changed") or ["no change"]) if st.get("ok") else ["failed: " + st["error"]]
+                         for u, st in done.items()}}
 
     @app.get("/api/units")
     async def units():

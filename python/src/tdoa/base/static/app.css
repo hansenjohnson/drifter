@@ -35,6 +35,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--bg);
@@ -140,3 +141,20 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
   .cards { grid-template-columns: 1fr; }
   .row label { min-width: 100%; }
 }
+
+input[type=text], input[type=password] {
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  min-width: 220px;
+  flex: 0 1 280px;
+}
+.row label.inline { min-width: 0; display: flex; align-items: center; gap: 4px; }
+section.panel h3 { font-size: 15px; margin: 16px 0 4px; }
+table.nets { width: 100%; border-collapse: collapse; }
+table.nets td { padding: 8px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
+table.nets td:last-child { text-align: right; }
+code { font-size: 15px; background: var(--bg); padding: 2px 6px; border-radius: 5px; user-select: all; }
+header nav { margin-left: auto; font-size: 15px; }

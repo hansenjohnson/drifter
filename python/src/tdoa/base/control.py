@@ -41,14 +41,15 @@ class ControlError(Exception):
     pass
 
 
-async def ssh(unit: str, command: str, timeout: float = 30.0) -> str:
-    """Run a shell command on the buoy; its output, or ControlError."""
+async def ssh(unit: str, command: str, timeout: float = 30.0, input: bytes | None = None) -> str:
+    """Run a shell command on the buoy (with `input` on its stdin); its output, or ControlError."""
     proc = await asyncio.create_subprocess_exec(
         "ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", "-o", "StrictHostKeyChecking=accept-new",
         f"{DRIFTER_USER}@{host(unit)}", command,
+        stdin=asyncio.subprocess.DEVNULL if input is None else asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout)
+        out, _ = await asyncio.wait_for(proc.communicate(input), timeout)
     except asyncio.TimeoutError:
         proc.kill()
         raise ControlError(f"drifter {unit} did not answer within {timeout:.0f} s")

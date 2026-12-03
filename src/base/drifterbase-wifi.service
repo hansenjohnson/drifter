@@ -1,0 +1,12 @@
+[Unit]
+Description=Drifter base station: own Wi-Fi hotspot when no saved network is in range (wifi-fallback.sh)
+After=NetworkManager.service
+Wants=NetworkManager.service
+
+[Service]
+ExecStart=/home/drifterbase/drifter/wifi-fallback.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

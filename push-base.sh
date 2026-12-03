@@ -8,8 +8,8 @@
 # Copies the tdoa package (python/) to ~/drifter/python and the radio scripts and services
 # (src/wfb-*.sh, src/install-wfb.sh, src/base/) to ~/drifter, copies the ground key
 # (~/.config/drifter/wfb/gs.key), writes a VERSION file (this repo's git commit), then runs
-# install-base.sh there: the tdoa venv, base.env, an ssh key, and the drifterbase-wfb-rx and
-# drifterbase-web services (restarted so they run the new code). The base user needs passwordless
+# install-base.sh there: the tdoa venv, base.env, an ssh key, the hotspot, and the drifterbase-wfb-rx,
+# drifterbase-web and drifterbase-wifi services (restarted to run the new code). The base user needs passwordless
 # sudo. Finally it copies the base station's public ssh key to ~/.config/drifter/base.pub, which
 # push.sh authorizes on each drifter so the web app can change their settings.
 

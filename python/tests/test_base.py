@@ -209,7 +209,7 @@ def ssh_calls(monkeypatch):
 
 
 def test_pages_and_status_api(hub):
-    with TestClient(A.create_app(hub, watch_reachability=False)) as client:
+    with TestClient(A.create_app(hub, background=False)) as client:
         assert "Drifter base station" in client.get("/").text
         assert client.get("/unit/2").status_code == 200 and client.get("/unit/9").status_code == 404
         assert client.get("/static/common.js").status_code == 200
@@ -222,7 +222,7 @@ def test_pages_and_status_api(hub):
 
 
 def test_settings_and_actions_api(hub, ssh_calls):
-    with TestClient(A.create_app(hub, watch_reachability=False)) as client:
+    with TestClient(A.create_app(hub, background=False)) as client:
         assert client.get("/api/units/2/settings").json()["gain"] == 60
 
         r = client.post("/api/units/2/settings", json={"power": 99})
@@ -239,14 +239,14 @@ def test_settings_and_actions_api(hub, ssh_calls):
 
 
 def test_channel_api(hub, monkeypatch, ssh_calls):
-    with TestClient(A.create_app(hub, watch_reachability=False)) as client:
+    with TestClient(A.create_app(hub, background=False)) as client:
         assert client.post("/api/channel", json={"channel": 36}).status_code == 503  # no radio script
 
     async def unreachable(unit):
         return unit != "3"
 
     monkeypatch.setattr(C, "reachable", unreachable)
-    with TestClient(A.create_app(hub, radio_cmd=["true"], watch_reachability=False)) as client:
+    with TestClient(A.create_app(hub, radio_cmd=["true"], background=False)) as client:
         assert client.post("/api/channel", json={"channel": 37}).status_code == 400
         r = client.post("/api/channel", json={"channel": 36})
         assert r.status_code == 503 and "drifter 3" in r.json()["detail"]
@@ -259,7 +259,7 @@ def test_channel_api(hub, monkeypatch, ssh_calls):
 
 
 def test_audio_websocket(hub):
-    with TestClient(A.create_app(hub, watch_reachability=False)) as client:
+    with TestClient(A.create_app(hub, background=False)) as client:
         with client.websocket_connect("/ws/audio/7") as ws:
             assert ws.receive_json() == {"unit": "7", "fs": 8820.0}
             assert wait_for(lambda: hub.summary("7")["listeners"] == 1)
@@ -267,3 +267,225 @@ def test_audio_websocket(hub):
             pcm = np.frombuffer(ws.receive_bytes(), "<i2")
             assert pcm.size > 0
         assert wait_for(lambda: hub.summary("7")["listeners"] == 0)
+
+
+# --- Wi-Fi ----------------------------------------------------------------------------------
+
+from tdoa.base import wifi as W  # noqa: E402
+from tdoa.base import wifi_nm as NM  # noqa: E402
+
+
+class FakeNM:
+    """Just enough of nmcli for wifi_nm: profiles kept in memory, every change recorded."""
+
+    def __init__(self, profiles=(), active=None):
+        self.p = {}
+        self.active = active
+        self.calls = []
+        for i, pr in enumerate(profiles):
+            self.p[pr.get("uuid", f"u{i}")] = dict(pr)
+        self.n = len(self.p)
+
+    def _settings(self, args):
+        return dict(zip(args[::2], args[1::2]))
+
+    def run(self, *a):
+        a = list(a)
+        if a[:3] == ["-t", "-f", "UUID,DEVICE"]:
+            return "".join(f"{u}:wlan0\n" for u in self.p if u == self.active)
+        if a[:3] == ["-t", "-f", "UUID,TYPE"]:
+            return "".join(f"{u}:802-11-wireless\n" for u in self.p) + "e1:802-3-ethernet\n"
+        if a[:2] == ["-e", "no"] and a[-2] == "show" and a[-3] == "connection":
+            pr = self.p[a[-1]]
+            lines = [f"connection.id:{pr['name']}", f"802-11-wireless.ssid:{pr['ssid']}",
+                     f"802-11-wireless.mode:{pr.get('mode', 'infrastructure')}",
+                     f"connection.autoconnect-priority:{pr.get('priority', 0)}"]
+            if pr.get("km"):
+                lines.append(f"802-11-wireless-security.key-mgmt:{pr['km']}")
+            return "\n".join(lines) + "\n"
+        if a[0] == "-s":
+            return self.p[a[-1]].get("psk", "") + "\n"
+        if a[:2] == ["-e", "no"] and "device" in a:
+            name = self.p[self.active]["name"] if self.active else ""
+            return f"GENERAL.STATE:100 (connected)\nGENERAL.CONNECTION:{name}\nIP4.ADDRESS[1]:192.168.1.222/24\n"
+        if a[:3] == ["-t", "-f", "SSID,SIGNAL,SECURITY"]:
+            return "NEAq-Cove-St:67:WPA2\nPhone\\:hot:80:WPA2\n"
+        self.calls.append(a)
+        if a[:2] == ["connection", "add"]:
+            s = self._settings(a[2:])
+            self.n += 1
+            self.p[f"u{self.n}"] = {"name": s["con-name"], "ssid": s["ssid"], "mode": s.get("802-11-wireless.mode", "infrastructure"),
+                                     "km": s.get("wifi-sec.key-mgmt", ""), "psk": s.get("wifi-sec.psk", ""),
+                                     "priority": int(s.get("connection.autoconnect-priority", 0))}
+        elif a[:2] == ["connection", "modify"]:
+            s, pr = self._settings(a[4:]), self.p[a[3]]
+            pr["km"] = s.get("wifi-sec.key-mgmt", pr.get("km"))
+            pr["psk"] = s.get("wifi-sec.psk", pr.get("psk"))
+            pr["ssid"] = s.get("802-11-wireless.ssid", pr["ssid"])
+            pr["priority"] = int(s.get("connection.autoconnect-priority", pr.get("priority", 0)))
+        elif a[:2] == ["connection", "delete"]:
+            del self.p[a[3]]
+            if self.active == a[3]:
+                self.active = None
+        return ""
+
+
+def neaq_and_more():
+    return FakeNM([
+        {"uuid": "neaq", "name": "netplan-wlan0-NEAq-Cove-St", "ssid": "NEAq-Cove-St", "km": "wpa-psk", "psk": "aquarium1"},
+        {"uuid": "eap", "name": "eduroam", "ssid": "eduroam", "km": "wpa-eap"},
+        {"uuid": "old", "name": "old", "ssid": "Old Lab", "km": "wpa-psk", "psk": "oldoldold"},
+        {"uuid": "hs", "name": NM.HOTSPOT, "ssid": "drifterbase", "mode": "ap", "km": "wpa-psk", "psk": "abcd-efgh-jkmn"},
+    ], active="neaq")
+
+
+def test_wifi_nm_parsing():
+    assert NM.split_terse("Phone\\:hot:80:WPA2") == ["Phone:hot", "80", "WPA2"]
+    assert NM.keyed("IP4.ADDRESS[1]:10.0.0.2/24\nIP4.ADDRESS[2]:10.0.0.3/24\nGENERAL.CONNECTION:a:b\n") == \
+        {"IP4.ADDRESS": "10.0.0.2/24 | 10.0.0.3/24", "GENERAL.CONNECTION": "a:b"}
+    nm = neaq_and_more()
+    st = NM.cmd_list({"secrets": False}, nm.run)
+    by = {n["ssid"]: n for n in st["networks"]}
+    assert set(by) == {"NEAq-Cove-St", "eduroam", "Old Lab"} and "psk" not in by["NEAq-Cove-St"]
+    assert by["NEAq-Cove-St"]["active"] and by["NEAq-Cove-St"]["managed"] and not by["eduroam"]["managed"]
+    assert st["hotspot"] == {"ssid": "drifterbase", "psk": None, "active": False, "name": NM.HOTSPOT}
+    assert st["device"]["ip"] == ["192.168.1.222"] and st["in_range"][0]["ssid"] == "Phone:hot"
+    assert NM.cmd_list({"secrets": True}, nm.run)["hotspot"]["psk"] == "abcd-efgh-jkmn"
+
+
+def test_wifi_nm_add_and_remove():
+    nm = neaq_and_more()
+    assert NM.add({"ssid": "Phone", "psk": "phonepass"}, None, nm.run) == "added Phone"
+    assert nm.calls[-1][:2] == ["connection", "add"] and "wlan0" in nm.calls[-1] and "phonepass" in nm.calls[-1]
+    n = len(nm.calls)
+    assert NM.add({"ssid": "NEAq-Cove-St", "psk": "aquarium1", "key_mgmt": "wpa-psk"}, None, nm.run) is None
+    assert len(nm.calls) == n  # unchanged: nothing run, and the netplan profile is kept
+    import hashlib
+    nm.p["neaq"]["psk"] = hashlib.pbkdf2_hmac("sha1", b"aquarium1", b"NEAq-Cove-St", 4096, 32).hex()  # as Imager writes it
+    assert NM.add({"ssid": "NEAq-Cove-St", "psk": "aquarium1"}, None, nm.run) is None and len(nm.calls) == n
+    assert NM.add({"ssid": "NEAq-Cove-St", "psk": "newpass99"}, None, nm.run) == "updated NEAq-Cove-St"
+    assert nm.p["neaq"]["psk"] == "newpass99"
+    for bad in ({"ssid": "x", "psk": "short"}, {"ssid": "", "psk": "longenough"}, {"ssid": "x" * 33, "psk": ""},
+                {"ssid": "eduroam", "psk": "whatever1"}):
+        with pytest.raises(NM.NmError):
+            NM.add(bad, None, nm.run)
+    assert NM.remove("Old Lab", None, nm.run) == "removed Old Lab" and "old" not in nm.p
+    assert NM.remove("eduroam", None, nm.run) is None and "eap" in nm.p  # enterprise: left alone
+
+
+def test_wifi_nm_mirror_keeps_ap_and_enterprise():
+    nm = neaq_and_more()
+    changed = NM.mirror([{"ssid": "NEAq-Cove-St", "psk": "aquarium1", "key_mgmt": "wpa-psk", "priority": 0},
+                         {"ssid": "drifterbase", "psk": "abcd-efgh-jkmn", "key_mgmt": "wpa-psk", "priority": -10}],
+                        None, nm.run)
+    assert changed == ["added drifterbase", "removed Old Lab"]
+    ssids = sorted((p["ssid"], p.get("mode", "infrastructure")) for p in nm.p.values())
+    assert ssids == [("NEAq-Cove-St", "infrastructure"), ("drifterbase", "ap"), ("drifterbase", "infrastructure"),
+                     ("eduroam", "infrastructure")]
+    assert NM.mirror([{"ssid": "NEAq-Cove-St", "psk": "aquarium1", "key_mgmt": "wpa-psk", "priority": 0},
+                      {"ssid": "drifterbase", "psk": "abcd-efgh-jkmn", "key_mgmt": "wpa-psk", "priority": -10}],
+                     None, nm.run) == []  # idempotent
+    with pytest.raises(NM.NmError, match="refusing"):
+        NM.mirror([], None, nm.run)
+
+
+def test_wifi_nm_hotspot():
+    nm = FakeNM([{"uuid": "neaq", "name": "NEAq", "ssid": "NEAq-Cove-St", "km": "wpa-psk", "psk": "aquarium1"}])
+    assert NM.hotspot("drifterbase", "abcd-efgh-jkmn", nm.run) == "made hotspot drifterbase"
+    add = nm.calls[-1]
+    for k, v in (("802-11-wireless.mode", "ap"), ("ipv4.method", "shared"), ("connection.autoconnect", "no"),
+                 ("802-11-wireless.band", "bg")):
+        assert add[add.index(k) + 1] == v
+    assert NM.hotspot("drifterbase", "new-password", nm.run) == "hotspot drifterbase updated"
+    with pytest.raises(NM.NmError, match="8-63"):
+        NM.hotspot("drifterbase", "short", nm.run)
+    with pytest.raises(NM.NmError, match="choose another"):
+        NM.hotspot("NEAq-Cove-St", "longenough", nm.run)
+
+
+def test_desired_puts_the_hotspot_last():
+    st = NM.cmd_list({"secrets": True}, neaq_and_more().run)
+    d = W.desired(st)
+    assert [n["ssid"] for n in d] == ["NEAq-Cove-St", "Old Lab", "drifterbase"]  # no enterprise
+    assert d[-1] == {"ssid": "drifterbase", "psk": "abcd-efgh-jkmn", "key_mgmt": "wpa-psk", "priority": W.HOTSPOT_PRIORITY}
+    assert all(n["priority"] > W.HOTSPOT_PRIORITY for n in d[:-1])
+    assert "psk" not in W.public(st)["networks"][0] and W.public(st)["hotspot"]["psk"]
+
+
+class FakeHub:
+    def __init__(self, units):
+        self._units = units
+        self.reachable = {}
+
+    def units(self):
+        return list(self._units)
+
+
+def fake_wifi(nm_base, drifters):
+    """WifiSync over FakeNMs: the base station's, and one per drifter."""
+    async def local(cmd):
+        try:
+            return NM.handle(cmd, nm_base.run)
+        except NM.NmError as e:
+            raise W.WifiError(str(e))
+
+    async def remote(unit, cmd):
+        if unit not in drifters:
+            raise W.WifiError(f"cannot reach drifter {unit}")
+        return NM.handle({**cmd, "backup": None}, drifters[unit].run)
+
+    return local, remote
+
+
+def test_wifi_sync_only_when_needed():
+    base, d2, d3 = neaq_and_more(), FakeNM([{"name": "x", "ssid": "Stale", "km": "wpa-psk", "psk": "stalestale"}]), FakeNM()
+    hub = FakeHub(["2", "3"])
+    sync = W.WifiSync(hub, *fake_wifi(base, {"2": d2, "3": d3}))
+    hub.reachable = {"2": (True, 0), "3": (False, 0)}
+
+    async def go():
+        done = await sync.sync_all()
+        assert list(done) == ["2"] and done["2"]["ok"]
+        assert sorted(p["ssid"] for p in d2.p.values()) == ["NEAq-Cove-St", "Old Lab", "drifterbase"]
+        assert await sync.sync_all() == {}  # nothing changed since
+        fp = W.fingerprint(W.desired(await sync.state(secrets=True)))
+        assert {u: s["state"] for u, s in sync.unit_status(fp).items()} == {"2": "synced", "3": "waiting"}
+
+        NM.remove("Old Lab", None, base.run)
+        hub.reachable["3"] = (True, 0)
+        done = await sync.sync_all()
+        assert sorted(done) == ["2", "3"] and done["2"]["changed"] == ["removed Old Lab"]
+        assert all(p["ssid"] != "Old Lab" for p in d3.p.values())
+        assert all(p.get("mode", "infrastructure") == "infrastructure" for p in d3.p.values())  # never an AP
+
+    asyncio.run(go())
+
+
+def test_wifi_api(hub, monkeypatch):
+    base, d2 = neaq_and_more(), FakeNM()
+    sync = W.WifiSync(hub, *fake_wifi(base, {"2": d2}))
+    hub.reachable["2"] = (True, time.time())
+    with TestClient(A.create_app(hub, background=False, wifi_sync=sync)) as client:
+        assert "Saved networks" in client.get("/settings").text
+        w = client.get("/api/wifi").json()
+        assert all("psk" not in n for n in w["networks"]) and w["hotspot"]["psk"] == "abcd-efgh-jkmn"
+        assert w["drifters"]["2"]["state"] == "pending" and w["drifters"]["3"]["state"] == "pending"
+
+        assert client.post("/api/wifi/networks", json={"ssid": "Phone", "password": "short"}).status_code == 400
+        assert client.post("/api/wifi/networks", json={"ssid": "drifterbase", "password": "whatever1"}).status_code == 400
+        assert client.post("/api/wifi/networks", json={"ssid": "Phone", "password": "phonepass"}).json()["done"] == ["added Phone"]
+        assert wait_for(lambda: any(p["ssid"] == "Phone" for p in d2.p.values()))
+        assert client.get("/api/wifi").json()["drifters"]["2"]["state"] == "synced"
+
+        assert client.delete("/api/wifi/networks/Nope").status_code == 404
+        assert client.delete("/api/wifi/networks/Phone").json()["done"] == ["removed Phone"]
+        assert wait_for(lambda: all(p["ssid"] != "Phone" for p in d2.p.values()))
+
+        r = client.delete("/api/wifi/networks/NEAq-Cove-St").json()  # the one the base station is on
+        assert r["deferred"] and "neaq" in base.p  # answered before removing it
+        assert wait_for(lambda: "neaq" not in base.p)
+
+        assert client.post("/api/wifi/hotspot", json={"password": "x"}).status_code == 400
+        assert client.post("/api/wifi/hotspot", json={"password": "new-hotspot-pw"}).status_code == 200
+        assert wait_for(lambda: any(p.get("psk") == "new-hotspot-pw" for p in d2.p.values()))
+        assert client.post("/api/wifi/sync", json={}).json()["done"] == {"2": ["no change"]}

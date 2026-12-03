@@ -11,6 +11,7 @@
 <header>
   <h1>Drifter base station</h1>
   <span class="sub" id="base">…</span>
+  <nav><a href="/settings">Base station settings</a></nav>
 </header>
 <main>
   <section class="panel msg err" id="banner" hidden></section>
@@ -51,6 +52,7 @@ async function refreshBase() {
   baseChannel = r ? r.ch : null;
   document.getElementById("base").textContent = [
     b.host,
+    b.ips && b.ips.length ? b.ips.join(", ") : null,
     r ? `listening on channel ${r.ch}` : "no radio adapter",
     b.disk_gb != null ? `${b.disk_gb} GB free` : null,
     b.pi && b.pi.temp != null ? `${b.pi.temp.toFixed(0)} °C` : null,
