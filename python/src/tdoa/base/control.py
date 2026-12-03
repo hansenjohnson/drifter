@@ -188,7 +188,11 @@ def settings_commands(change: dict, now: float | None = None) -> list[tuple[str,
         else:
             if not isinstance(tc, dict) or tc.get("kind") not in testcalls.KINDS:
                 raise ControlError(f"test call kind must be off or one of {', '.join(testcalls.KINDS)}")
-            every = _check_int("test call period", tc.get("every", 10), 2, 3600)
+            every = _check_int("test call period", tc.get("every", 10), 1, 3600)
+            longest = math.ceil(testcalls.DEFAULTS[tc["kind"]][0])  # the call must end before the next one
+            if every < longest:
+                raise ControlError(f"test call period must be at least {longest} s for a {tc['kind']} "
+                                   f"(it lasts {testcalls.DEFAULTS[tc['kind']][0]:g} s)")
             level = _check_int("test call level", tc.get("level", -20), -60, 0)
             # start on a whole multiple of the period, so every buoy given the same period calls together
             now = time.time() if now is None else now

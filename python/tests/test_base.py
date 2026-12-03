@@ -180,11 +180,13 @@ def test_settings_commands():
     (what, cmd), = C.settings_commands({"testcall": {"kind": "upcall", "every": 30, "level": -10}}, now=1000.0)
     assert "--at 1020 --every 30 --level -10" in cmd and " upcall " in cmd  # on a whole multiple of the period
     assert C.settings_commands({"testcall": "off"})[0][1].endswith("--clear")
+    (_, cmd), = C.settings_commands({"testcall": {"kind": "tone", "every": 1}}, now=1000.0)
+    assert "--at 1005 --every 1 " in cmd  # a 0.5 s beep every second
     (_, cmd), = C.settings_commands({"testcall": {"kind": "tone", "every": 2, "level": -20, "freq": 600}})
     assert cmd.endswith("--level -20 --freq 600")
 
     for bad in ({"power": 64}, {"power": "x"}, {"gain": -1}, {"profile": "turbo"},
-                {"testcall": {"kind": "kazoo"}}, {"testcall": {"kind": "tone", "every": 1}},
+                {"testcall": {"kind": "kazoo"}}, {"testcall": {"kind": "chirp", "every": 1}},
                 {"testcall": {"kind": "tone", "freq": 9000}}):
         with pytest.raises(C.ControlError, match="must be"):
             C.settings_commands(bad)
