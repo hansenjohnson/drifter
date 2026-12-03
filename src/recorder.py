@@ -72,7 +72,12 @@ def boottime():
 
 
 def log(msg):
-    print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+    """To stdout, which deploy.sh points at log.txt on the drive: when the drive goes, so does the
+    log. Then stop logging rather than raise (and exit 120 on the unflushable stdout at the end)."""
+    try:
+        print(f"{datetime.now(timezone.utc):%Y-%m-%d %H:%M:%S} {msg}", flush=True)
+    except OSError:
+        sys.stdout = sys.stderr = open(os.devnull, "w")
 
 
 def run(cmd):

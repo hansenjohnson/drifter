@@ -12,7 +12,8 @@ PPS_GAIN="0"                                    # PPS channel preamp gain, same 
 EXT_DIRECTORY="/external/drifter/"              # Path to external storage
 EXT_DEVICE=""                                   # Recording drive; empty = the first exFAT partition found (the SD card has none). Set e.g. LABEL=DRIFTER or UUID=... if several exFAT drives are plugged in
 EXT_RESERVE_GB="0.2"                            # Stop writing to the drive below this much free space (GB); the live stream carries on
-EXT_MOUNT_TIMEOUT="90"                          # Keep trying to mount the drive this long (seconds), then record to the SD card instead
+EXT_MOUNT_TIMEOUT="90"                          # At startup, keep trying to mount the drive this long (seconds), then record to the SD card instead
+EXT_REMOUNT_TIMEOUT="20"                        # The same after the drive failed mid-recording (shorter: recording and streaming are stopped meanwhile)
 SD_DIRECTORY="/home/admin/drifter-data/"        # Fallback recordings on the Pi's SD card, when the drive cannot be mounted
 SD_RESERVE_GB="4"                               # Stop writing to the SD card below this much free space (GB), so the OS keeps working
 SD_CHECK_INTERVAL="30"                          # While on the SD card, look for the drive this often (seconds) and switch back to it
@@ -44,8 +45,16 @@ write_state() {  # STORE ERROR
         "$(date +%s)" "$(cut -d' ' -f1 /proc/uptime)" "$$" "$1" "$2" > "$STATE_FILE.tmp" && mv "$STATE_FILE.tmp" "$STATE_FILE"
 }
 
+# deploy.sh --after-storage-failure [quick]: run again by itself (not by systemd, whose restart waits
+# 30 s) when the recorder lost its drive: look for the drive for only EXT_REMOUNT_TIMEOUT, or with
+# "quick" (it failed again within a minute of being remounted after a failure) go straight to the SD card.
+AFTER_FAILURE=""
+if [ "${1:-}" = "--after-storage-failure" ]; then
+    AFTER_FAILURE="${2:-remount}"
+fi
+
 # delay startup (wait 3s to make sure pi is booted prior to logging)
-sleep 3
+[ -n "$AFTER_FAILURE" ] || sleep 3
 
 # write to startup log file
 exec >> $STARTUP_LOG 2>&1
@@ -54,6 +63,7 @@ exec >> $STARTUP_LOG 2>&1
 echo ""
 echo "#################################################"
 echo "## Drifter started at: $(date +'%Y-%m-%d %H:%M:%S %Z') ##"
+[ -n "$AFTER_FAILURE" ] && echo "## (again after the drive failed mid-recording)  ##"
 echo "#################################################"
 
 echo ""
@@ -78,17 +88,22 @@ echo ""
 # mount_drive [quiet]: make sure the external drive is mounted and readable on EXT_DIRECTORY.
 # A drive that drops off USB and comes back (as when the radio adapter on the same hub is
 # replugged) gets a new device name (sda1 -> sdb1) and leaves a dead mount behind that still
-# counts as mounted but gives I/O errors; that is replaced. The recorder exits on such a write
-# error mid-run, and systemd restarts this script, which remounts here.
+# counts as mounted but gives I/O errors; that is replaced. So is a mount that has gone read-only
+# (the kernel does that after filesystem errors). The recorder exits on a write error mid-run, and
+# this script runs again (--after-storage-failure) and remounts here.
+writable() {  # can we create a file on the drive? (timeout: a dying drive can hang)
+    timeout 5 touch "$EXT_DIRECTORY/.drifter-write-test" 2> /dev/null &&
+        timeout 5 rm -f "$EXT_DIRECTORY/.drifter-write-test" 2> /dev/null
+}
 mount_drive() {
     local quiet=${1:-} dev devs
     if mountpoint -q "$EXT_DIRECTORY"; then
         dev=$(findmnt -no SOURCE "$EXT_DIRECTORY")
-        if [ -b "$dev" ] && timeout 5 ls "$EXT_DIRECTORY" > /dev/null 2>&1; then
+        if [ -b "$dev" ] && timeout 5 ls "$EXT_DIRECTORY" > /dev/null 2>&1 && writable; then
             [ -n "$quiet" ] || echo "External drive is mounted! ($dev)"
             return 0
         fi
-        echo "External drive mount is stale ($dev is gone or unreadable); unmounting it"
+        echo "External drive mount is stale ($dev is gone, unreadable or read-only); unmounting it"
         sudo umount -l "$EXT_DIRECTORY"
     fi
     dev="$EXT_DEVICE"
@@ -107,24 +122,42 @@ mount_drive() {
         echo "Could not mount $dev on $EXT_DIRECTORY"
         return 1
     fi
+    if ! writable; then
+        echo "Mounted $dev, but cannot write to it; unmounting it"
+        sudo umount -l "$EXT_DIRECTORY"
+        return 1
+    fi
     echo "Mounted $(findmnt -no SOURCE "$EXT_DIRECTORY") on $EXT_DIRECTORY"
 }
 
-# Record to the external drive; if it cannot be mounted within EXT_MOUNT_TIMEOUT, to the SD card
-# (SD_DIRECTORY), keeping SD_RESERVE_GB free for the OS. While on the SD card the drive is looked
-# for every SD_CHECK_INTERVAL seconds, and recording moves back to it when it turns up.
-START_TIME=$(uptime_s)
-ATTEMPT=1
-until mount_drive; do
-    if [ $(( $(uptime_s) - START_TIME )) -ge "$EXT_MOUNT_TIMEOUT" ]; then
-        break
-    fi
-    write_state none "waiting for the drive (attempt $ATTEMPT)"
-    echo "Retrying in 5 s (attempt $ATTEMPT; falling back to the SD card after ${EXT_MOUNT_TIMEOUT} s)"
-    ATTEMPT=$((ATTEMPT + 1))
-    sleep 5
-done
-if mountpoint -q "$EXT_DIRECTORY"; then
+# Record to the external drive; if it cannot be mounted within EXT_MOUNT_TIMEOUT (EXT_REMOUNT_TIMEOUT
+# after a failure mid-recording), to the SD card (SD_DIRECTORY), keeping SD_RESERVE_GB free for the
+# OS. While on the SD card the drive is looked for every SD_CHECK_INTERVAL seconds, and recording
+# moves back to it when it turns up.
+USE_DRIVE=0
+if [ "$AFTER_FAILURE" = "quick" ]; then
+    echo "!! The drive failed again within a minute of being mounted: not using it for now"
+    MOUNT_TIMEOUT=$EXT_REMOUNT_TIMEOUT
+else
+    MOUNT_TIMEOUT=$EXT_MOUNT_TIMEOUT
+    [ -n "$AFTER_FAILURE" ] && MOUNT_TIMEOUT=$EXT_REMOUNT_TIMEOUT
+    START_TIME=$(uptime_s)
+    ATTEMPT=1
+    while true; do
+        if mount_drive; then
+            USE_DRIVE=1
+            break
+        fi
+        if [ $(( $(uptime_s) - START_TIME )) -ge "$MOUNT_TIMEOUT" ]; then
+            break
+        fi
+        write_state none "waiting for the drive (attempt $ATTEMPT)"
+        echo "Retrying in 5 s (attempt $ATTEMPT; falling back to the SD card after ${MOUNT_TIMEOUT} s)"
+        ATTEMPT=$((ATTEMPT + 1))
+        sleep 5
+    done
+fi
+if [ "$USE_DRIVE" -eq 1 ]; then
     STORE="external"
     DATA_ROOT="$EXT_DIRECTORY"
     RESERVE_GB="$EXT_RESERVE_GB"
@@ -132,7 +165,8 @@ else
     STORE="sd"
     DATA_ROOT="$SD_DIRECTORY"
     RESERVE_GB="$SD_RESERVE_GB"
-    echo "!! Could not mount the external drive within ${EXT_MOUNT_TIMEOUT} s: recording to the SD card in $SD_DIRECTORY"
+    [ "$AFTER_FAILURE" = "quick" ] ||
+        echo "!! Could not mount the external drive within ${MOUNT_TIMEOUT} s: recording to the SD card in $SD_DIRECTORY"
     echo "!! (stops below $SD_RESERVE_GB GB free; moves back to the drive when it turns up)"
     mkdir -p "$SD_DIRECTORY"
 fi
@@ -245,25 +279,50 @@ RECORDER=(python3 "$SCRIPT_DIR/recorder.py"
     --reserve-gb "$RESERVE_GB"
     --state-file "$STATE_FILE")
 
-if [ "$STORE" = "external" ]; then
-    # a write error ends the recorder (exit 2) and so this service; systemd restarts it, which remounts
-    exec "${RECORDER[@]}"
-fi
-
-# On the SD card: record, and move back to the drive as soon as it can be mounted
+REC_START=$(uptime_s)
 "${RECORDER[@]}" &
 REC_PID=$!
+# stopping the service: let the recorder close its files, then end
 trap 'kill -TERM "$REC_PID" 2>/dev/null; wait "$REC_PID"; exit 0' TERM INT
-while kill -0 "$REC_PID" 2>/dev/null; do
-    sleep "$SD_CHECK_INTERVAL" &
-    wait $!  # (waiting on sleep in the background lets the TERM trap run at once)
-    kill -0 "$REC_PID" 2>/dev/null || break
-    if mount_drive quiet; then
-        echo "External drive is back: stopping the SD card recording and moving to the drive"
-        kill -TERM "$REC_PID"
-        wait "$REC_PID"
-        trap - TERM INT
-        exec "$SCRIPT_DIR/deploy.sh"
-    fi
-done
+
+if [ "$STORE" = "sd" ]; then
+    # On the SD card: move back to the drive as soon as it can be mounted (after a drive that kept
+    # failing, give it 10 minutes first, so a flaky one does not bounce the recording back and forth)
+    NEXT_CHECK=$SD_CHECK_INTERVAL
+    [ "$AFTER_FAILURE" = "quick" ] && NEXT_CHECK=600
+    while kill -0 "$REC_PID" 2>/dev/null; do
+        sleep "$NEXT_CHECK" &
+        wait $!  # (waiting on sleep in the background lets the TERM trap run at once)
+        NEXT_CHECK=$SD_CHECK_INTERVAL
+        kill -0 "$REC_PID" 2>/dev/null || break
+        if mount_drive quiet; then
+            echo "External drive is back: stopping the SD card recording and moving to the drive"
+            kill -TERM "$REC_PID"
+            wait "$REC_PID"
+            trap - TERM INT
+            exec "$SCRIPT_DIR/deploy.sh"
+        fi
+    done
+fi
+
 wait "$REC_PID"
+CODE=$?
+# exit 2 = recorder.py's storage failure; any other failure counts as one too when the drive has gone
+if [ "$CODE" -ne 0 ] && [ "$STORE" = "external" ] && ! writable; then
+    CODE=2
+fi
+if [ "$CODE" -eq 2 ]; then
+    # Storage failed (recorder.py exit 2): start over at once rather than wait for systemd's 30 s
+    # restart, looking for the drive only briefly. Logging goes back to the SD card: the old log may
+    # be on the drive that just failed.
+    exec >> "$STARTUP_LOG" 2>&1
+    trap - TERM INT
+    RAN=$(( $(uptime_s) - REC_START ))
+    if [ "$STORE" = "external" ] && [ -n "$AFTER_FAILURE" ] && [ "$RAN" -lt 60 ]; then
+        echo "!! Writing to the drive failed again, ${RAN} s after it was remounted; starting over on the SD card"
+        exec "$SCRIPT_DIR/deploy.sh" --after-storage-failure quick
+    fi
+    echo "!! Writing to $DATA_DIRECTORY failed after ${RAN} s; starting over"
+    exec "$SCRIPT_DIR/deploy.sh" --after-storage-failure
+fi
+exit "$CODE"

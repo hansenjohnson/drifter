@@ -213,3 +213,30 @@ def test_recorder_write_error_stops_it(recorder, tmp_path):
         run_recorder(recorder, tmp_path / "d", [None] * 5, "", state_file=str(state), setup=setup)
     st = json.loads(state.read_text())
     assert st["paused"] == "error" and "Input/output error" in st["err"] and st["writing"] is False
+
+
+def test_recorder_write_error_with_its_log_on_the_dead_drive(recorder, tmp_path, monkeypatch):
+    """deploy.sh points the recorder's stdout at log.txt on the drive: losing the drive breaks logging
+    too, which must not hide the storage failure (exit 2) behind another error."""
+
+    class DeadLog:
+        def write(self, s):
+            raise OSError(5, "Input/output error")
+
+        def flush(self):
+            raise OSError(5, "Input/output error")
+
+    def setup(rec):
+        real = rec.write
+
+        def write(data):
+            if rec.written >= 2 * PERIOD:
+                monkeypatch.setattr(sys, "stdout", DeadLog())
+                raise OSError(5, "Input/output error")
+            real(data)
+        rec.write = write
+
+    state = tmp_path / "state.json"
+    with pytest.raises(recorder.StorageError):
+        run_recorder(recorder, tmp_path / "d", [None] * 5, "", state_file=str(state), setup=setup)
+    assert json.loads(state.read_text())["paused"] == "error"
