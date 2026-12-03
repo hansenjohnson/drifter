@@ -21,6 +21,10 @@ SCRIPT_DIR="/home/admin/drifter"                # Location of deploy.sh and reco
 STREAM_TAP="127.0.0.1:5700"                     # Live-streaming tap: recorder.py copies the audio here for stream_tx (empty = off)
 STARTUP_LOG="$SCRIPT_DIR/log.txt"               # Initial path to startup log file
 
+# Per-drifter overrides of the settings above, e.g. ADC_GAIN="60": written by the base station's web
+# app (tdoa.base), and kept by push.sh, which only replaces this file
+[ -f "$SCRIPT_DIR/deploy.env" ] && . "$SCRIPT_DIR/deploy.env"
+
 # Derive the unit ID from the hostname: a leading "drifter" is dropped (drifter2 -> 2,
 # drifter-north -> north, buoyA -> buoyA). Characters other than letters, digits and _
 # become _, since "-" separates the fields of the data file names (NNN-UNIT<id>-...).

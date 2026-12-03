@@ -8,15 +8,17 @@
 # Copies the tdoa package (python/) to ~/drifter/python and the radio scripts and services
 # (src/wfb-*.sh, src/install-wfb.sh, src/base/) to ~/drifter, copies the ground key
 # (~/.config/drifter/wfb/gs.key), writes a VERSION file (this repo's git commit), then runs
-# install-base.sh there: the tdoa venv, base.env, and the drifterbase-wfb-rx and drifterbase-rx
-# services (restarted so they run the new code). The base user needs passwordless sudo.
+# install-base.sh there: the tdoa venv, base.env, an ssh key, and the drifterbase-wfb-rx and
+# drifterbase-web services (restarted so they run the new code). The base user needs passwordless
+# sudo. Finally it copies the base station's public ssh key to ~/.config/drifter/base.pub, which
+# push.sh authorizes on each drifter so the web app can change their settings.
 
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")" && pwd)"
 GS_KEY="$HOME/.config/drifter/wfb/gs.key"   # ground key for the wfb-ng link (wfb_keygen)
 
-usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 PROVISION=0
 DEST="drifterbase@drifterbase.local"
@@ -54,3 +56,8 @@ if [ "$PROVISION" -eq 1 ]; then
 fi
 
 ssh "${SSH_OPTS[@]}" "$DEST" 'bash ~/drifter/install-base.sh'
+
+BASE_PUB="$HOME/.config/drifter/base.pub"
+mkdir -p "$(dirname "$BASE_PUB")"
+ssh "${SSH_OPTS[@]}" "$DEST" 'cat ~/.ssh/id_ed25519.pub' > "$BASE_PUB.tmp" && mv "$BASE_PUB.tmp" "$BASE_PUB"
+echo "Saved the base station's ssh key to $BASE_PUB: push.sh authorizes it on the drifters"

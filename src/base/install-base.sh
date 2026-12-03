@@ -4,10 +4,13 @@
 #   ~/drifter/install-base.sh
 #
 # - uv (in ~/.local/share/drifter-uv), then the tdoa package's venv in ~/drifter/python/.venv from
-#   uv.lock, on the Pi's own python3 and without the Qt GUI extras
-# - base.env (kept if present): radio ports to receive and where to save the stream
-# - drifterbase-wfb-rx.service (wfb_rx per radio port) and drifterbase-rx.service (tdoa-stream-rx),
-#   both enabled and restarted so they run the new code
+#   uv.lock, on the Pi's own python3, with the web app's extras and without the Qt GUI ones
+# - base.env (kept if present, new settings added): radio ports, drifters to show, where to save the stream
+# - an ssh key (~/.ssh/id_ed25519) for the web app to change the drifters' settings; push-base.sh
+#   copies its public half back to the laptop, and push.sh installs it on each drifter
+# - drifterbase-wfb-rx.service (wfb_rx per radio port) and drifterbase-web.service (tdoa-base: the
+#   web app on port 80, which also receives and records the stream), both enabled and restarted so
+#   they run the new code. It replaces drifterbase-rx.service (tdoa-stream-rx), which is removed.
 # The radio itself (driver, wfb-ng, monitor mode) comes from install-wfb.sh --boat (push-base.sh --provision).
 
 set -euo pipefail
@@ -24,14 +27,14 @@ echo "  $("$UV_VENV/bin/uv" --version)"
 
 echo "== tdoa package (python/.venv)"
 # the Pi's python3 rather than .python-version's, so nothing is downloaded and Debian keeps it patched
-(cd python && "$UV_VENV/bin/uv" sync -q --frozen --no-dev --python /usr/bin/python3)
-python/.venv/bin/python -c "import tdoa.stream.rx, scipy; print('  ok, python', __import__('sys').version.split()[0])"
+(cd python && "$UV_VENV/bin/uv" sync -q --frozen --no-dev --extra base --python /usr/bin/python3)
+python/.venv/bin/python -c "import tdoa.base.app, scipy; print('  ok, python', __import__('sys').version.split()[0])"
 
 echo "== Settings"
 if [ ! -f base.env ]; then
     cat > base.env <<EOF
 # drifter base station settings (src/base/install-base.sh); restart the services after a change:
-#   sudo systemctl restart drifterbase-wfb-rx drifterbase-rx
+#   sudo systemctl restart drifterbase-wfb-rx drifterbase-web
 # Read by systemd as well as bash: comments only on their own lines, no \$VARIABLES.
 # The buoys' radio ports (their unit numbers) to receive:
 WFB_RX_PORTS="1 2 3 4"
@@ -42,15 +45,35 @@ EOF
 else
     echo "  kept base.env"
 fi
+if ! grep -q '^BASE_UNITS=' base.env; then
+    printf '%s\n' "# Drifters the web app shows even before they are heard (others appear once heard):" \
+        'BASE_UNITS="2 3"' >> base.env
+    echo "  added BASE_UNITS to base.env"
+fi
 . ./base.env
 mkdir -p "$STREAM_OUT"
 [ -r "$HOME/.config/drifter/wfb/gs.key" ] || echo "  warning: no ground key at ~/.config/drifter/wfb/gs.key; wfb_rx cannot decrypt" >&2
 
+echo "== ssh key (for changing the drifters' settings)"
+if [ ! -f "$HOME/.ssh/id_ed25519" ]; then
+    install -d -m 700 "$HOME/.ssh"
+    ssh-keygen -q -t ed25519 -N "" -C "drifterbase-web@$(hostname)" -f "$HOME/.ssh/id_ed25519"
+    echo "  made ~/.ssh/id_ed25519"
+else
+    echo "  have ~/.ssh/id_ed25519"
+fi
+
 echo "== Services"
 chmod +x wfb-rx.sh install-base.sh
-sudo install -m 644 drifterbase-wfb-rx.service drifterbase-rx.service /etc/systemd/system/
+if [ -f /etc/systemd/system/drifterbase-rx.service ]; then  # replaced by drifterbase-web (both use UDP 5600)
+    sudo systemctl disable --now --quiet drifterbase-rx.service || true
+    sudo rm -f /etc/systemd/system/drifterbase-rx.service
+    echo "  removed drifterbase-rx (replaced by drifterbase-web)"
+fi
+sudo install -m 644 drifterbase-wfb-rx.service drifterbase-web.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --quiet drifterbase-wfb-rx.service drifterbase-rx.service
-sudo systemctl restart drifterbase-wfb-rx.service drifterbase-rx.service
+sudo systemctl enable --quiet drifterbase-wfb-rx.service drifterbase-web.service
+sudo systemctl restart drifterbase-wfb-rx.service drifterbase-web.service
 sync
-echo "Done. Check with: systemctl status drifterbase-wfb-rx drifterbase-rx; journalctl -u drifterbase-rx -f"
+echo "Done: http://$(hostname).local/"
+echo "Check with: systemctl status drifterbase-wfb-rx drifterbase-web; journalctl -u drifterbase-web -f"

@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drifter base station</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/common.js"></script>
+</head>
+<body>
+<header>
+  <h1>Drifter base station</h1>
+  <span class="sub" id="base">…</span>
+</header>
+<main>
+  <section class="panel msg err" id="banner" hidden></section>
+  <div class="cards" id="cards"></div>
+
+  <section class="panel" style="margin-top:16px">
+    <h2>Radio channel</h2>
+    <div class="row">
+      <label for="channel">All drifters and the base station</label>
+      <select id="channel"></select>
+      <button class="primary" id="setch">Change channel</button>
+    </div>
+    <p class="note">Every drifter must be reachable over Wi-Fi: each is moved first, then the base station.
+      One left behind would be cut off, since the radio link only goes from the drifters to the base station.</p>
+    <div class="msg" id="chmsg"></div>
+  </section>
+</main>
+<script>
+const CHANNELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 36, 40, 44, 48, 149, 153, 157, 161, 165];
+const chSel = document.getElementById("channel");
+chSel.innerHTML = CHANNELS.map(c => `<option value="${c}">${c} (${c <= 14 ? 2407 + 5 * c : 5000 + 5 * c} MHz)</option>`).join("");
+let baseChannel = null;
+
+async function refreshUnits() {
+  const d = await api("/api/units");
+  document.getElementById("cards").innerHTML = d.units.map(u => `
+    <a class="card ${u.state}" href="/unit/${encodeURIComponent(u.unit)}">
+      <h2>Drifter ${esc(u.unit)} ${headerLine(u)}</h2>
+      <div class="heard">${u.heard_age == null ? "Never heard" : "Last heard " + ago(u.heard_age)}</div>
+      ${problemsList(u)}
+      ${kv(unitRows(u, false))}
+    </a>`).join("") || `<p class="dim">No drifters configured or heard yet.</p>`;
+}
+
+async function refreshBase() {
+  const b = await api("/api/base");
+  const r = b.radio;
+  baseChannel = r ? r.ch : null;
+  document.getElementById("base").textContent = [
+    b.host,
+    r ? `listening on channel ${r.ch}` : "no radio adapter",
+    b.disk_gb != null ? `${b.disk_gb} GB free` : null,
+    b.pi && b.pi.temp != null ? `${b.pi.temp.toFixed(0)} °C` : null,
+  ].filter(Boolean).join(" · ");
+  if (baseChannel != null && document.activeElement !== chSel && !chSel.dataset.touched) chSel.value = baseChannel;
+}
+
+chSel.addEventListener("change", () => { chSel.dataset.touched = "1"; });
+document.getElementById("setch").addEventListener("click", async (ev) => {
+  const ch = chSel.value, msg = document.getElementById("chmsg");
+  if (String(ch) === String(baseChannel)) { msg.className = "msg"; msg.textContent = `Already on channel ${ch}.`; return; }
+  if (!confirm(`Move every drifter and the base station to channel ${ch}?`)) return;
+  ev.target.disabled = true;
+  msg.className = "msg"; msg.textContent = "Changing channel…";
+  try {
+    const r = await api("/api/channel", { body: { channel: Number(ch) } });
+    msg.className = "msg ok"; msg.textContent = `Channel ${ch}: ${r.done.join(", ")}.`;
+    delete chSel.dataset.touched;
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  } finally {
+    ev.target.disabled = false;
+    refreshBase().catch(() => {});
+  }
+});
+
+const banner = document.getElementById("banner");
+poll(refreshUnits, 2000, banner);
+poll(refreshBase, 10000);
+</script>
+</body>
+</html>

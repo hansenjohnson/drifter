@@ -15,7 +15,9 @@
 # first and reboots the Pi if needed. On units with the wfb-ng radio installed it also copies
 # the buoy key (~/.config/drifter/wfb/drone.key) and enables wfb-tx and stream. It also enables
 # net-backup.service and backs up the Pi's network profiles, which are restored at boot if a power
-# cut wipes them (net-backup.sh).
+# cut wipes them (net-backup.sh). It authorizes the base station's ssh key (~/.config/drifter/base.pub,
+# from push-base.sh), so the base station's web app can change settings. deploy.env, the web app's
+# per-drifter settings, is left alone.
 
 set -euo pipefail
 
@@ -26,8 +28,9 @@ FILES=(deploy.sh recorder.py provision.sh deploy.service stream.service
        install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-tx.service wfb-power.sh wfb-radio.sh
        net-backup.sh net-backup.service)
 WFB_KEY="$HOME/.config/drifter/wfb/drone.key"   # buoy key for the wfb-ng link (wfb_keygen)
+BASE_PUB="$HOME/.config/drifter/base.pub"       # the base station's ssh key (push-base.sh fetches it)
 
-usage() { sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 RESTART=1
 PROVISION=0
@@ -109,6 +112,12 @@ push_one() {
 
     if [ -f "$WFB_KEY" ]; then
         ssh "${SSH_OPTS[@]}" "$dest" 'if [ -x /usr/local/bin/wfb_tx ]; then sudo install -D -m 600 /dev/stdin /etc/drifter-wfb/drone.key; else cat > /dev/null; fi' < "$WFB_KEY"
+    fi
+
+    # let the base station's web app change settings and restart (over Wi-Fi)
+    if [ -f "$BASE_PUB" ]; then
+        ssh "${SSH_OPTS[@]}" "$dest" 'k=$(cat); install -d -m 700 ~/.ssh; touch ~/.ssh/authorized_keys
+grep -qxF "$k" ~/.ssh/authorized_keys || { echo "$k" >> ~/.ssh/authorized_keys; echo "authorized the base station ssh key"; }' < "$BASE_PUB"
     fi
 
     ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF

@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drifter</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/common.js"></script>
+</head>
+<body>
+<header>
+  <a class="back" href="/">← All drifters</a>
+  <h1 id="title">Drifter</h1>
+  <span id="badge"></span>
+  <span class="sub" id="heard"></span>
+</header>
+<main>
+  <section class="panel msg err" id="banner" hidden></section>
+  <div class="grid2">
+    <div>
+      <section class="panel">
+        <h2>Status</h2>
+        <div id="problems"></div>
+        <div id="status">…</div>
+      </section>
+    </div>
+    <div>
+      <section class="panel">
+        <h2>Listen live</h2>
+        <div class="row">
+          <button class="primary" id="play">▶ Listen</button>
+          <div class="meter" title="level"><div id="level"></div></div>
+          <span id="leveltxt" class="dim" style="min-width:70px">-</span>
+        </div>
+        <div class="row">
+          <label for="vol">Volume</label>
+          <input type="range" id="vol" min="0" max="4" step="0.05" value="1" style="flex:1">
+        </div>
+        <p class="note" id="listennote">The hydrophone at 8.8 kHz, as received over the radio: a few seconds behind real time.</p>
+      </section>
+
+      <section class="panel">
+        <h2>Settings</h2>
+        <div id="settingsnote" class="note dim">Reading the drifter's settings…</div>
+        <form id="settings" hidden>
+          <div class="row">
+            <label for="power">Radio power</label>
+            <input type="number" id="power" min="1" max="63" step="1">
+            <span class="dim">1–63 (driver index; keep within legal limits)</span>
+          </div>
+          <div class="row">
+            <label for="profile">Link profile</label>
+            <select id="profile">
+              <option value="robust">robust (rides out ~2 s dropouts, ~2–4 s delay)</option>
+              <option value="balanced">balanced (~1 s dropouts)</option>
+              <option value="fast">fast (low delay, fragile)</option>
+              <option value="custom" disabled>custom</option>
+            </select>
+          </div>
+          <div class="row">
+            <label for="gain">Hydrophone gain</label>
+            <input type="number" id="gain" min="0" max="104" step="1">
+            <span class="dim" id="gaindb"></span>
+          </div>
+          <div class="row">
+            <label for="tckind">Test calls</label>
+            <select id="tckind">
+              <option value="off">off</option>
+              <option value="tone">tone</option>
+              <option value="upcall">right whale upcall</option>
+              <option value="gunshot">gunshot</option>
+              <option value="fin">fin whale pulse</option>
+              <option value="humpback">humpback unit</option>
+              <option value="chirp">chirp</option>
+            </select>
+            <span id="tcopts">every <input type="number" id="tcevery" min="2" max="3600" step="1" style="min-width:80px;width:80px"> s
+              at <input type="number" id="tclevel" min="-60" max="0" step="1" style="min-width:80px;width:80px"> dBFS</span>
+          </div>
+          <div class="row">
+            <button class="primary" type="submit" id="apply">Apply changes</button>
+            <button type="button" id="reload">Reload</button>
+          </div>
+          <p class="note">Gain changes restart recording (a new deployment folder), so every file records its own gain.
+            Test calls are mixed into the live stream only, never into the recordings.</p>
+        </form>
+        <div class="msg" id="setmsg"></div>
+      </section>
+
+      <section class="panel">
+        <h2>Restart</h2>
+        <div class="row">
+          <button data-action="recording">Restart recording</button>
+          <button data-action="stream">Restart stream</button>
+          <button data-action="radio">Restart radio</button>
+        </div>
+        <div class="row">
+          <button class="danger" data-action="reboot">Reboot</button>
+          <button class="danger" data-action="shutdown">Shut down</button>
+        </div>
+        <p class="note">Shut down before unplugging the power: it closes the recordings and the drive cleanly.
+          Needs the drifter on Wi-Fi.</p>
+        <div class="msg" id="actmsg"></div>
+      </section>
+    </div>
+  </div>
+</main>
+<script>
+const unit = decodeURIComponent(location.pathname.split("/").pop());
+document.title = `Drifter ${unit}`;
+document.getElementById("title").textContent = `Drifter ${unit}`;
+const $ = id => document.getElementById(id);
+let current = null, reachable = null;
+
+// --- status -------------------------------------------------------------------------
+async function refresh() {
+  const u = await api(`/api/units/${encodeURIComponent(unit)}`);
+  $("badge").innerHTML = headerLine(u);
+  $("heard").textContent = u.heard_age == null ? "never heard" : "last heard " + ago(u.heard_age);
+  $("problems").innerHTML = problemsList(u);
+  $("status").innerHTML = kv(unitRows(u, true));
+  const ok = u.ssh ? u.ssh.ok : null;
+  if (ok !== reachable) {
+    reachable = ok;
+    document.querySelectorAll("[data-action], #apply").forEach(b => { b.disabled = ok === false; });
+    if (ok && !current) loadSettings();
+    if (ok === false && !current) $("settingsnote").textContent = "Not reachable over Wi-Fi: settings and restarts are unavailable.";
+  }
+}
+
+// --- settings -----------------------------------------------------------------------
+function gainText() {
+  const g = Number($("gain").value);
+  $("gaindb").textContent = Number.isFinite(g) ? `${g / 2 - 12 >= 0 ? "+" : ""}${(g / 2 - 12).toFixed(1)} dB` : "";
+}
+function tcVisible() { $("tcopts").style.visibility = $("tckind").value === "off" ? "hidden" : "visible"; }
+
+async function loadSettings() {
+  $("settingsnote").hidden = false;
+  $("settingsnote").textContent = "Reading the drifter's settings…";
+  try {
+    const s = await api(`/api/units/${encodeURIComponent(unit)}/settings`);
+    current = s;
+    $("power").value = s.power;
+    $("profile").value = s.profile;
+    $("gain").value = s.gain ?? "";
+    const tc = s.testcall;
+    $("tckind").value = tc && tc.kind !== "?" ? tc.kind : "off";
+    $("tcevery").value = tc && tc.every ? Math.round(tc.every) : 10;
+    $("tclevel").value = tc && tc.level != null ? Math.round(tc.level) : -20;
+    gainText(); tcVisible();
+    $("settings").hidden = false;
+    $("settingsnote").hidden = true;
+  } catch (e) {
+    $("settingsnote").textContent = `Could not read the settings: ${e.message}`;
+  }
+}
+
+function changes() {
+  const c = {};
+  if (Number($("power").value) !== Number(current.power)) c.power = Number($("power").value);
+  if ($("profile").value !== current.profile && $("profile").value !== "custom") c.profile = $("profile").value;
+  if ($("gain").value !== "" && Number($("gain").value) !== current.gain) c.gain = Number($("gain").value);
+  const tc = current.testcall, kind = $("tckind").value;
+  const every = Number($("tcevery").value), level = Number($("tclevel").value);
+  if (kind === "off") { if (tc) c.testcall = "off"; }
+  else if (!tc || tc.kind !== kind || Math.round(tc.every) !== every || Math.round(tc.level) !== level) {
+    c.testcall = { kind, every, level };
+    if (tc && tc.kind === kind && tc.freq) c.testcall.freq = Math.round(tc.freq);  // keep a tone's pitch
+  }
+  return c;
+}
+
+$("gain").addEventListener("input", gainText);
+$("tckind").addEventListener("change", tcVisible);
+$("reload").addEventListener("click", loadSettings);
+$("settings").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const c = changes(), msg = $("setmsg");
+  if (!Object.keys(c).length) { msg.className = "msg"; msg.textContent = "Nothing changed."; return; }
+  if (c.gain !== undefined && !confirm("Changing the gain restarts recording. Go ahead?")) return;
+  $("apply").disabled = true;
+  msg.className = "msg"; msg.textContent = "Applying…";
+  try {
+    const r = await api(`/api/units/${encodeURIComponent(unit)}/settings`, { body: c });
+    msg.className = "msg ok"; msg.textContent = "Done: " + r.done.join("; ") + ".";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  } finally {
+    $("apply").disabled = reachable === false;
+    loadSettings();
+  }
+});
+
+// --- restarts -----------------------------------------------------------------------
+const CONFIRM = {
+  recording: "Restart recording? It starts a new deployment folder.",
+  stream: "Restart the live stream?",
+  radio: "Restart the radio transmitter?",
+  reboot: "Reboot this drifter? Recording stops for about a minute.",
+  shutdown: "Shut this drifter down? It stays off until its power is unplugged and plugged back in.",
+};
+document.querySelectorAll("[data-action]").forEach(b => b.addEventListener("click", async () => {
+  const what = b.dataset.action, msg = $("actmsg");
+  if (!confirm(CONFIRM[what])) return;
+  b.disabled = true;
+  msg.className = "msg"; msg.textContent = "Working…";
+  try {
+    const r = await api(`/api/units/${encodeURIComponent(unit)}/action`, { body: { action: what } });
+    msg.className = "msg ok"; msg.textContent = r.done[0].toUpperCase() + r.done.slice(1) + ".";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  } finally {
+    b.disabled = reachable === false;
+  }
+}));
+
+// --- live audio -----------------------------------------------------------------------
+class LivePlayer {
+  constructor(onLevel) { this.onLevel = onLevel; this.peak = 0; }
+  start(volume) {
+    this.ctx = new AudioContext();
+    this.gain = this.ctx.createGain();
+    this.gain.gain.value = volume;
+    this.gain.connect(this.ctx.destination);
+    this.fs = 8820;
+    this.next = 0;
+    this.cushion = 0.5;   // seconds queued ahead; grows when the stream arrives in bursts
+    const proto = location.protocol === "https:" ? "wss" : "ws";
+    this.ws = new WebSocket(`${proto}://${location.host}/ws/audio/${encodeURIComponent(unit)}`);
+    this.ws.binaryType = "arraybuffer";
+    this.ws.onmessage = ev => this.onMessage(ev);
+    this.ws.onclose = () => { if (this.ctx) this.onLevel(null, "disconnected"); };
+    this.raf = requestAnimationFrame(() => this.meter());
+  }
+  onMessage(ev) {
+    if (typeof ev.data === "string") { this.fs = JSON.parse(ev.data).fs || 8820; return; }
+    const pcm = new Int16Array(ev.data);
+    if (!pcm.length) return;
+    const f = new Float32Array(pcm.length);
+    let peak = 0;
+    for (let i = 0; i < pcm.length; i++) { f[i] = pcm[i] / 32768; peak = Math.max(peak, Math.abs(f[i])); }
+    this.peak = Math.max(peak, this.peak);
+    const buf = this.ctx.createBuffer(1, f.length, this.fs);
+    buf.copyToChannel(f, 0);
+    const src = this.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(this.gain);
+    const now = this.ctx.currentTime;
+    if (this.next < now) {
+      if (this.next > 0) this.cushion = Math.min(4, this.cushion * 1.5);  // ran dry: keep more queued
+      this.next = now + this.cushion;
+    } else if (this.next > now + this.cushion + 4) {
+      this.next = now + this.cushion;  // fell far behind: skip ahead
+    }
+    src.start(this.next);
+    this.next += buf.duration;
+  }
+  meter() {
+    const db = this.peak > 0 ? 20 * Math.log10(this.peak) : -Infinity;
+    this.onLevel(db);
+    this.peak *= 0.85;
+    this.raf = requestAnimationFrame(() => this.meter());
+  }
+  setVolume(v) { if (this.gain) this.gain.gain.value = v; }
+  stop() {
+    cancelAnimationFrame(this.raf);
+    if (this.ws) { this.ws.onclose = null; this.ws.close(); }
+    if (this.ctx) this.ctx.close();
+    this.ctx = this.ws = null;
+  }
+}
+
+let player = null;
+const playBtn = $("play");
+function showLevel(db, note) {
+  const bar = $("level");
+  if (db == null || !Number.isFinite(db)) { bar.style.width = "0"; $("leveltxt").textContent = note || "silent"; return; }
+  bar.style.width = `${Math.max(0, Math.min(100, (db + 60) / 60 * 100))}%`;
+  bar.classList.toggle("hot", db > -1);
+  $("leveltxt").textContent = `${db.toFixed(0)} dBFS`;
+}
+playBtn.addEventListener("click", () => {
+  if (player) {
+    player.stop(); player = null;
+    playBtn.textContent = "▶ Listen"; showLevel(null, "-");
+  } else {
+    player = new LivePlayer(showLevel);
+    player.start(Number($("vol").value));
+    playBtn.textContent = "■ Stop";
+  }
+});
+$("vol").addEventListener("input", () => player && player.setVolume(Number($("vol").value)));
+
+poll(refresh, 2000, $("banner"));
+</script>
+</body>
+</html>
