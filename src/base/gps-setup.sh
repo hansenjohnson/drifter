@@ -109,6 +109,6 @@ ok "serial port $GPS_TTY" "[ -e $GPS_TTY ]"
 ok "PPS device /dev/pps0" "[ -e /dev/pps0 ]"
 ok "gpsd running" "systemctl is-active gpsd.service"
 ok "chrony running" "systemctl is-active chrony.service"
-ok "GPS talking (NMEA on $GPS_TTY)" "timeout 5 gpspipe -r -n 6 | grep -q '^\\\$G'" "is the HAT fitted?"
+ok "GPS talking (NMEA on $GPS_TTY)" "timeout 5 gpspipe -r -n 6 | grep '^\\\$G'" "is the HAT fitted?"
 ok "chrony locked to PPS" "chronyc -n sources | grep -q '^#\\* *PPS'" "needs a fix and a few minutes"
 exit 0
