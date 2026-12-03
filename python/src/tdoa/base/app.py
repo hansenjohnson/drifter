@@ -6,6 +6,7 @@ Receives and records every buoy (replacing tdoa-stream-rx there) and serves, at 
   /            every buoy's connection status at a glance, and the radio channel
   /unit/<U>    one buoy: details, live audio, settings and restarts
   /settings    the base station's Wi-Fi networks (synced to every buoy) and its hotspot
+  /map         the base station and the buoys on a map (offline: the base map from map-setup.sh)
 JSON under /api/, live audio as int16 PCM on the websocket /ws/audio/<U>.
 """
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import math
 import os
 import shutil
@@ -79,10 +81,31 @@ def base_info(hub: Hub, version_file: str | None, gps=None) -> dict:
     return out
 
 
+def map_info(map_dir: Path | None) -> dict:
+    """What the map page needs from map-setup.sh's MAP_DIR: the area and the map library's files."""
+    def read(name: str) -> dict | None:
+        try:
+            return json.loads((map_dir / name).read_text())
+        except (OSError, ValueError, TypeError):
+            return None
+
+    assets = read("assets/versions.json") if map_dir else None
+    tiles = bool(map_dir) and (map_dir / "area.pmtiles").is_file()
+    chart = None
+    if map_dir and (map_dir / "chart.pmtiles").is_file():  # NOAA's nautical chart
+        c = read("chart.json") or {}
+        chart = {"tiles": "/map-data/chart.pmtiles", "maxzoom": c.get("maxzoom"), "date": c.get("date")}
+    return {"assets": assets, "area": read("area.json") if tiles else None,
+            "tiles": "/map-data/area.pmtiles" if tiles else None, "chart": chart}
+
+
 def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] | None = None,
-               background: bool = True, wifi_sync: wifi.WifiSync | None = None, gps=None) -> FastAPI:
+               background: bool = True, wifi_sync: wifi.WifiSync | None = None, gps=None,
+               map_dir: str | Path | None = None) -> FastAPI:
     """background: keep checking which buoys are reachable, and sync their Wi-Fi networks.
-    gps: the base station's own GPS (status.GpsdWatcher), for its position and each buoy's range."""
+    gps: the base station's own GPS (status.GpsdWatcher), for its position and each buoy's range.
+    map_dir: the offline base maps (map-setup.sh's MAP_DIR: street map and nautical chart), served at /map-data/."""
+    map_root = Path(map_dir).resolve() if map_dir else None
     sync = wifi_sync or wifi.WifiSync(hub)
     tasks: set[asyncio.Task] = set()
 
@@ -129,6 +152,24 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
     @app.get("/settings", include_in_schema=False)
     async def settings_page():
         return FileResponse(STATIC / "settings.html")
+
+    # --- Map -----------------------------------------------------------------------------
+
+    @app.get("/map", include_in_schema=False)
+    async def map_page():
+        return FileResponse(STATIC / "map.html")
+
+    @app.get("/api/map")
+    async def get_map():
+        return map_info(map_root)
+
+    @app.get("/map-data/{path:path}", include_in_schema=False)
+    async def map_data(path: str):
+        # the tiles (read in pieces: FileResponse answers Range requests), the library, fonts, icons
+        f = (map_root / path).resolve() if map_root else None
+        if f is None or not f.is_relative_to(map_root) or not f.is_file():
+            raise HTTPException(404, "not in the offline map (run map-setup.sh)")
+        return FileResponse(f, headers={"Cache-Control": "max-age=3600"})
 
     # --- Wi-Fi ---------------------------------------------------------------------------
 
@@ -289,6 +330,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--host", default="0.0.0.0")
     ap.add_argument("--port", type=int, default=80)
     ap.add_argument("--version-file", default=os.path.expanduser("~/drifter/VERSION"))
+    ap.add_argument("--map-dir", default=os.environ.get("MAP_DIR", os.path.expanduser("~/data/map")),
+                    help="the offline base map, from map-setup.sh")
     ap.add_argument("--radio-script", default=os.path.expanduser("~/drifter/wfb-radio.sh"),
                     help="changes this base station's channel (run with sudo)")
     a = ap.parse_args(argv)
@@ -298,7 +341,7 @@ def main(argv: list[str] | None = None) -> int:
     radio_cmd = ["sudo", "-n", a.radio_script] if os.path.exists(a.radio_script) else None
     gps = S.GpsdWatcher()  # the base station's GPS HAT, through gpsd (if it is running)
     gps.start()
-    app = create_app(hub, a.version_file, radio_cmd, gps=gps)
+    app = create_app(hub, a.version_file, radio_cmd, gps=gps, map_dir=a.map_dir)
     try:
         uvicorn.run(app, host=a.host, port=a.port, log_level="warning")
     finally:

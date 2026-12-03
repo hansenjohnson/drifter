@@ -158,3 +158,30 @@ table.nets td { padding: 8px 6px; border-top: 1px solid var(--line); vertical-al
 table.nets td:last-child { text-align: right; }
 code { font-size: 15px; background: var(--bg); padding: 2px 6px; border-radius: 5px; user-select: all; }
 header nav { margin-left: auto; font-size: 15px; }
+
+/* map page: the map fills the window under the header */
+body.mappage { height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
+.mapwrap { position: relative; flex: 1; min-height: 0; }
+#map { position: absolute; inset: 0; background: var(--bg); }
+.maplist {
+  position: absolute; top: 10px; left: 10px; z-index: 2;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+  padding: 6px 10px; font-size: 14px; box-shadow: 0 1px 4px rgba(0, 0, 0, .15);
+}
+.mapbase { border-top: 1px solid var(--line); margin-top: 6px; padding-top: 6px; }
+.mapbase label { display: flex; align-items: center; gap: 6px; min-height: 30px; cursor: pointer; }
+.mapbase label.dim { cursor: default; }
+.mapbase .dim { font-size: 13px; }
+.mli { display: grid; grid-template-columns: 12px auto auto; align-items: center; gap: 4px 8px; min-height: 30px; }
+.mli .dot { width: 12px; height: 12px; border-radius: 50%; }
+.mli > .dim { justify-self: end; }
+button.link { min-height: 0; padding: 2px 4px; border: 0; background: none; color: var(--accent); font-size: 14px; text-decoration: underline; }
+.mapfit { position: absolute; bottom: 34px; right: 10px; z-index: 2; box-shadow: 0 1px 4px rgba(0, 0, 0, .15); background: var(--panel); }
+.mapmsg {
+  position: absolute; left: 50%; bottom: 34px; transform: translateX(-50%); z-index: 3; max-width: min(520px, 90%);
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 10px 14px; font-size: 14px;
+}
+.mapmsg.err { color: var(--bad); bottom: auto; top: 10px; }
+.maptip .maplibregl-popup-content { background: var(--panel); color: var(--text); font: 14px/1.4 system-ui, sans-serif; padding: 8px 10px; border-radius: 8px; }
+.maptip .maplibregl-popup-tip { display: none; }
+.maptip .badge { font-size: 11px; padding: 1px 7px; }

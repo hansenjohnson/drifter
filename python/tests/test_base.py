@@ -522,3 +522,48 @@ def test_base_gps_and_drifter_range(hub):
         assert "from_base" not in client.get("/api/units/7").json()
     with TestClient(A.create_app(hub, background=False)) as client:  # no GPS at all
         assert client.get("/api/base").json()["gps"] is None and "from_base" not in client.get("/api/units/7").json()
+
+
+def test_map_page_and_offline_map(hub, tmp_path):
+    mdir = tmp_path / "map"
+    with TestClient(A.create_app(hub, background=False, map_dir=mdir)) as client:
+        assert client.get("/map").status_code == 200
+        assert client.get("/api/map").json() == {"assets": None, "area": None, "tiles": None, "chart": None}
+        assert client.get("/map-data/area.pmtiles").status_code == 404
+
+        (mdir / "assets").mkdir(parents=True)
+        (mdir / "assets" / "versions.json").write_text('{"maplibre_js": "maplibre-gl-5.24.1.js"}')
+        (mdir / "area.pmtiles").write_bytes(bytes(range(256)) * 4)
+        (mdir / "area.json").write_text('{"center": [43.66, -70.26], "bbox": [-70.6, 43.4, -69.9, 43.9], "build": "20261203"}')
+        (tmp_path / "secret").write_text("x")
+        m = client.get("/api/map").json()
+        assert m["assets"]["maplibre_js"] == "maplibre-gl-5.24.1.js" and m["tiles"] == "/map-data/area.pmtiles"
+        assert m["area"]["bbox"][0] == -70.6 and m["chart"] is None
+        (mdir / "chart.pmtiles").write_bytes(b"PMTiles")
+        (mdir / "chart.json").write_text('{"bbox": [-70.6, 43.4, -69.9, 43.9], "maxzoom": 16, "date": "2026-12-03"}')
+        assert client.get("/api/map").json()["chart"] == {"tiles": "/map-data/chart.pmtiles", "maxzoom": 16,
+                                                         "date": "2026-12-03"}
+        # the PMTiles reader asks for byte ranges
+        r = client.get("/map-data/area.pmtiles", headers={"Range": "bytes=256-263"})
+        assert r.status_code == 206 and r.content == bytes(range(8))
+        assert client.get("/map-data/assets/versions.json").status_code == 200
+        # nothing outside the map directory
+        assert client.get("/map-data/../secret").status_code == 404
+        assert client.get("/map-data/%2e%2e/secret").status_code == 404
+        assert client.get("/map-data/assets").status_code == 404
+    with TestClient(A.create_app(hub, background=False)) as client:  # no map directory at all
+        assert client.get("/api/map").json()["assets"] is None
+        assert client.get("/map-data/area.pmtiles").status_code == 404
+
+
+def test_chart_tile_ranges():
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[2] / "src" / "base" / "chart-tiles.py"
+    spec = importlib.util.spec_from_file_location("chart_tiles", path)
+    ct = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ct)
+    assert ct.tile_xy(-70.24, 43.655, 15) == (9990, 11958)  # NOAA served this one (level 13)
+    assert ct.tms_y(15, 11958) == 2 ** 15 - 1 - 11958 and ct.tms_y(15, ct.tms_y(15, 7)) == 7
+    t = list(ct.tiles((-70.30, 43.62, -70.20, 43.68), 2, 13))
+    assert len(t) == len(set(t)) == 23 and min(z for z, _, _ in t) == 2

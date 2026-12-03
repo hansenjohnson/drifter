@@ -16,6 +16,9 @@
 #   (wifi-fallback.sh), all enabled and restarted so they run the new code. drifterbase-web replaces
 #   drifterbase-rx.service (tdoa-stream-rx), which is removed.
 # - GPS (gps-setup.sh): gpsd and chrony for the Adafruit Ultimate GPS HAT, position and PPS time
+# - the offline base maps for the web app's map page (map-setup.sh: a street map and NOAA's nautical
+#   chart of MAP_RADIUS_MI around MAP_CENTER in base.env, downloaded once into ~/data/map; needs the
+#   internet then, not afterwards; the chart takes 15-25 minutes the first time)
 # The radio itself (driver, wfb-ng, monitor mode) comes from install-wfb.sh --boat (push-base.sh --provision).
 
 set -euo pipefail
@@ -49,6 +52,12 @@ EOF
     echo "  wrote base.env"
 else
     echo "  kept base.env"
+fi
+if ! grep -q '^MAP_CENTER=' base.env; then
+    printf '%s\n' "# The map page's offline base map (map-setup.sh): centre (lat,lon) and radius in miles." \
+        "# After a change: ~/drifter/map-setup.sh (downloads the new area), then restart drifterbase-web" \
+        'MAP_CENTER="43.6591,-70.2568"' 'MAP_RADIUS_MI=15' >> base.env
+    echo "  added MAP_CENTER, MAP_RADIUS_MI to base.env (Portland, Maine)"
 fi
 if ! grep -q '^BASE_UNITS=' base.env; then
     printf '%s\n' "# Drifters the web app shows even before they are heard (others appear once heard):" \
@@ -91,6 +100,10 @@ sudo ./gps-setup.sh
 GPS_RC=$?
 set -e
 [ "$GPS_RC" -eq 0 ] || [ "$GPS_RC" -eq 10 ] || { echo "gps-setup.sh failed (exit $GPS_RC)" >&2; exit 1; }
+
+# offline base map for the map page (only downloads what is missing; warns, never fails, without internet)
+chmod +x map-setup.sh
+./map-setup.sh
 
 echo "== Services"
 chmod +x wfb-rx.sh install-base.sh wifi-fallback.sh
