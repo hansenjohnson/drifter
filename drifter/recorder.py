@@ -11,17 +11,17 @@ For each file NNN-UNIT<id>-YYYY-MM-DD_HHMMSS it writes:
 disciplines to GPS via PPS) the ADC had captured up to frame `frame` of this file
 (frame indices are relative to the file's first frame and may run past its end).
 A linear fit of frame against time gives each file's start time and true sample
-rate; see python/src/tdoa/timing.py.
+rate; see python/src/tdoa/analysis/timing.py.
 
 With --tap HOST:PORT every chunk read from the ADC is also sent as one UDP datagram
 (frames as written to the wav, plus the matching timestamp and file position) for live
-streaming by tdoa.stream.tx; see python/src/tdoa/stream/protocol.py. Sending never
+streaming by tdoa.drifter.tx; see python/src/tdoa/common/protocol.py. Sending never
 blocks or raises: if nobody listens the datagrams are simply dropped.
 
 Storage: below --reserve-gb of free space it stops writing (closing the current file) but keeps
 capturing and tapping, so the live stream carries on; it starts a new file once there is room again.
 A write error (drive unplugged or failed) ends it with exit code 2, so deploy.sh can remount or fall
-back to the SD card. Its state, for the status telemetry (tdoa.stream.status), is rewritten every
+back to the SD card. Its state, for the status telemetry (tdoa.common.status), is rewritten every
 second to --state-file in RAM (/dev/shm, no SD wear): where it records, whether it is writing, when
 it last wrote successfully, free space, and the last error.
 
@@ -52,7 +52,7 @@ if not hasattr(alsaaudio.PCM, "htimestamp"):
     sys.exit("python3-alsaaudio is too old: PCM.htimestamp() needs version 0.10 or later")
 
 
-# Tap datagram header; must match TAP_HEADER in python/src/tdoa/stream/protocol.py (tested there):
+# Tap datagram header; must match TAP_HEADER in python/src/tdoa/common/protocol.py (tested there):
 # magic, version, channels, unit, rate, frames_per_file, file_number, frame_in_file, stream_frame,
 # ts_frame, ts_sec, ts_nsec, avail, xruns, tap_drops
 TAP_HEADER = struct.Struct("<4sBB8sIIIIQQqIiII")

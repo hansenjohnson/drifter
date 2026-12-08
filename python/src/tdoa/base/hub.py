@@ -4,7 +4,7 @@ Hub runs the stream Receiver (UDP 5600, fed by wfb_rx), and in its own thread:
   - records each unit's audio, timing, status.jsonl and stats.csv to the output directory, exactly
     as tdoa-stream-rx --out does (which it replaces on the base station)
   - writes metrics.csv: a row per unit per second with the radio link, audio stream, buoy health and
-    distance from the base station, the same columns as the field test GUI's (tdoa.stream.metrics), so
+    distance from the base station, the same columns as the field test GUI's (tdoa.receive.metrics), so
     tdoa-linkreport reads it; and keeps wfb_rx's raw statistics in wfb/rx-port<N>.log, each line
     prefixed with the base station's time (wfb-rx.sh's own log starts afresh when it restarts)
   - keeps per-unit rates (packets/s, loss, latency) over the last few seconds
@@ -26,11 +26,11 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from ..stream.metrics import (METRICS_FIELDS, link_fields, position_fields, status_fields,
+from ..receive.metrics import (METRICS_FIELDS, link_fields, position_fields, status_fields,
                               stream_fields)
-from ..stream.rx import Block, Receiver, UnitRecorder, UnitStats
-from ..stream.status import describe_storage, wfb_radio
-from ..stream.wfbstats import LinkSecond, WfbReceiver
+from ..receive.rx import Block, Receiver, UnitRecorder, UnitStats
+from ..common.status import describe_storage, wfb_radio
+from ..receive.wfbstats import LinkSecond, WfbReceiver
 
 LINK_LOST_S = 15.0       # nothing heard (audio or status) for this long: the radio link is down
 RATE_INTERVAL_S = 2.0    # rates are updated this often ...

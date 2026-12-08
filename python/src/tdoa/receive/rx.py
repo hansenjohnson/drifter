@@ -32,8 +32,8 @@ from typing import Callable
 
 import numpy as np
 
-from . import protocol as P
-from .status import describe_storage
+from ..common import protocol as P
+from ..common.status import describe_storage
 
 # A gap longer than this is treated as a break in the timeline rather than zero-filled.
 MAX_GAP_S = 60.0

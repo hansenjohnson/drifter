@@ -1,6 +1,6 @@
 """Channel survey window of the field test GUI: how busy each Wi-Fi channel is at the laptop.
 
-Runs tdoa/stream/survey.py as root (it hops the wfb adapter over the channels and listens on each)
+Runs tdoa/receive/survey.py as root (it hops the wfb adapter over the channels and listens on each)
 and shows, as each channel comes in, the airtime of the Wi-Fi frames heard there, the networks and how
 strong they are, and our own wfb-ng frames apart.
 """
@@ -20,8 +20,8 @@ from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QDoubleSpinBox, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..stream import survey
-from ..stream.wfbstats import find_adapter
+from ..receive import survey
+from ..receive.wfbstats import find_adapter
 
 SCRIPT = Path(survey.__file__).resolve()
 LEVELS = ((5.0, "#2e7d32"), (20.0, "#ef6c00"), (float("inf"), "#c62828"))  # airtime % -> colour

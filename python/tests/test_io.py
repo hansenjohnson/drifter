@@ -2,9 +2,9 @@ import struct
 
 import numpy as np
 
-from tdoa.io import parse_gps, parse_log, parse_stem, read_wav, wav_info
-from tdoa.timing import FileClock, file_clock, system_to_gps
-from tdoa.io import Recording
+from tdoa.analysis.io import parse_gps, parse_log, parse_stem, read_wav, wav_info
+from tdoa.analysis.timing import FileClock, file_clock, system_to_gps
+from tdoa.analysis.io import Recording
 
 
 def write_wav(path, x, fs=44100, data_size=None):
@@ -81,7 +81,7 @@ def test_file_clock_round_trip(tmp_path):
 
 
 def test_carried_offset_fixes_files_recorded_before_gps_sync(tmp_path):
-    from tdoa.timing import carried_offsets
+    from tdoa.analysis.timing import carried_offsets
 
     step = -1884223.441  # system clock minus GPS before chrony stepped it
     pre = "001-UNIT1-2026-03-29_193102"   # no PPS at all: clock never corrected

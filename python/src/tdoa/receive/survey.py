@@ -1,7 +1,7 @@
 """Survey how busy each Wi-Fi channel is, with the laptop's wfb-ng adapter (monitor mode).
 
-    sudo python3 python/src/tdoa/stream/survey.py                     # the wfb channels, 1 s each
-    sudo python3 python/src/tdoa/stream/survey.py --channels 1,6,11 --dwell 3
+    sudo python3 python/src/tdoa/receive/survey.py                     # the wfb channels, 1 s each
+    sudo python3 python/src/tdoa/receive/survey.py --channels 1,6,11 --dwell 3
 
 Hops the adapter across the channels, listens on each for --dwell seconds and counts the 802.11 frames
 it decodes: how many, from how many transmitters, which networks beacon there and how strongly, and the
@@ -221,7 +221,7 @@ class ChannelStats:
 
 
 def find_adapter() -> str | None:
-    """The interface on the patched rtl88xxau_wfb driver (as tdoa.stream.wfbstats.find_adapter)."""
+    """The interface on the patched rtl88xxau_wfb driver (as tdoa.receive.wfbstats.find_adapter)."""
     try:
         devs = sorted(os.listdir("/sys/class/net"))
     except OSError:

@@ -1,6 +1,6 @@
 import csv
 
-from tdoa import linkreport
+from tdoa.receive import linkreport
 
 
 def _write(path, rows):

@@ -1,6 +1,6 @@
 # Drifter software
 
-This folder holds the software that runs on each drifter's Raspberry Pi. The drifter records hydrophone audio with precise GPS timing, and it can also stream the audio live to the base station over a long-range radio link. All of it runs as systemd services (in `systemd/`) that start at boot. Run `push.sh` from the laptop to install everything. Besides this folder it installs the radio scripts from `../radio/` and the live-streaming code from `../python/src/tdoa/stream`; on the Pi they all end up together in `/home/admin/drifter/`.
+This folder holds the software that runs on each drifter's Raspberry Pi. The drifter records hydrophone audio with precise GPS timing, and it can also stream the audio live to the base station over a long-range radio link. All of it runs as systemd services (in `systemd/`) that start at boot. Run `push.sh` from the laptop to install everything. Besides this folder it installs the radio scripts from `../radio/` and the live-streaming code from `../python/src/tdoa` (`common/` and `drifter/`); on the Pi they all end up together in `/home/admin/drifter/`.
 
 ## Big picture
 
@@ -23,7 +23,7 @@ flowchart LR
     end
 
     subgraph STREAM["Live streaming"]
-        TX["stream_tx<br/>tdoa.stream.tx · stream.service"]
+        TX["stream_tx<br/>tdoa.drifter.tx · stream.service"]
         WFB["wfb_tx<br/>wfb-tx.service"]
     end
 
@@ -65,7 +65,7 @@ The GPS HAT supplies position and a pulse-per-second (PPS) signal. gpsd reads th
   The recorder also copies every chunk of audio to a local UDP "tap" for live streaming. It never waits on that copy, so streaming can't hold up recording.
 
 ### Live streaming: `stream_tx`
-`tdoa.stream.tx` (started by `stream.service`) listens on the tap. It reduces the hydrophone channel to a lower sample rate and sends short packets, each stamped with the GPS time of its first sample. That timestamp lets the base station line up packets from several drifters for localization. Every few seconds it also sends a status packet: GPS fix, clock lock, recording state, disk space and Pi health. When a test-call schedule is set, it can mix synthetic whale calls into the stream (never into the recordings) to test the whole chain.
+`tdoa.drifter.tx` (started by `stream.service`) listens on the tap. It reduces the hydrophone channel to a lower sample rate and sends short packets, each stamped with the GPS time of its first sample. That timestamp lets the base station line up packets from several drifters for localization. Every few seconds it also sends a status packet: GPS fix, clock lock, recording state, disk space and Pi health. When a test-call schedule is set, it can mix synthetic whale calls into the stream (never into the recordings) to test the whole chain.
 
 ### Radio link: wfb-ng
 `radio/wfb-tx.sh` (started by `wfb-tx.service`) puts the radio adapter into monitor mode and runs `wfb_tx`. `wfb_tx` takes stream_tx's packets and broadcasts them with forward error correction, so short dropouts don't lose audio. Each drifter uses its unit number as its radio port, so the base station can tell the drifters apart. The link is one-way: settings changes and restarts reach the drifter over ordinary Wi-Fi and ssh instead. `radio/wfb-radio.sh` and `radio/wfb-power.sh` adjust the channel, power and error correction.

@@ -48,11 +48,11 @@ Real-time audio and status from the buoys to the boat, for up to several buoys a
 recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  wfb_tx  ~radio~  wfb_rx  ->  tdoa-stream-rx (laptop, port 5600)
 ```
 - `recorder.py` copies every captured chunk to a local UDP tap (`STREAM_TAP` in `deploy.sh`, on by default; it never blocks or affects recording).
-- `stream_tx` (`tdoa.stream.tx`, runs on the Pi as `stream.service`) decimates channel 1 to 8820 Hz (flat to ~3.8 kHz), and sends 40 ms packets (~141 kbps per buoy) stamped with the GPS time of their first sample and their position in the recorded file, plus a status packet every 5 s (GPS fix, chrony/PPS lock, core voltage and throttling flags, temperature, free disk, recorder file and overruns).
+- `stream_tx` (`tdoa.drifter.tx`, runs on the Pi as `stream.service`) decimates channel 1 to 8820 Hz (flat to ~3.8 kHz), and sends 40 ms packets (~141 kbps per buoy) stamped with the GPS time of their first sample and their position in the recorded file, plus a status packet every 5 s (GPS fix, chrony/PPS lock, core voltage and throttling flags, temperature, free disk, recorder file and overruns).
 - On the Pi: with the radio installed, `stream.service` runs from boot and sends to wfb_tx (`STREAM_DEST=127.0.0.1:5600` in `/home/admin/drifter/stream.env`). Without it, put the laptop's address there (e.g. `192.168.1.121:5600`) and `sudo systemctl start stream`.
 - On the laptop, with the radio: `radio/wfb-rx.sh` (one wfb_rx per buoy, radio ports 1-4) forwards to port 5600.
 - Dropouts: the link defaults to wfb-ng error correction that rides through ~2 s losses (FEC blocks of 100 packets, ~4 s of audio, sent as 200 with the recovery packets spread over ~2 s, plus MCS 0 / STBC / LDPC; `radio/wfb-radio.sh --profile`, docs/setup.md step 13). The cost is latency: the buoy holds new audio while it paces out a block's recovery packets (up to ~2 s once per block, median ~0.15 s), and audio after a dropout arrives up to ~4 s late while the block is repaired, so the receiver waits up to 6 s for a missing packet before zero-filling it (`--latency`).
-- **Field test GUI**: `uv run --extra gui tdoa-fieldtest [--host drifter3]` (several buoys at once: `--host drifter2,drifter3`, a wfb_rx per buoy on the one adapter, a column of readouts, a spectrogram and a colour in each plot per buoy, a row per buoy per second in `metrics.csv`, test calls and settings to all buoys or one; all buoys share the laptop's channel) runs wfb_rx itself and shows a scrolling spectrogram (dropouts in black; shown and played 3 s behind live by default so it scrolls smoothly despite the robust link's ~2 s bursts, "Smoothing"), signal strength, SNR, on-air and residual loss, error correction, latency, the buoy's core voltage / power flags / temperature, GPS and PPS lock and its link settings, and distance to the buoy over time and signal strength against it (from the laptop's GPS if gpsd has a fix, else a reference: `--ref LAT,LON`, typed in, or "Buoy is here" at the start); with controls for test calls, transmit power, the link profile and the channel (2.4 or 5 GHz: retunes the buoy over ssh, then the laptop's adapter, asking for the password if sudo needs one; a red warning if the two ends differ; signal vs distance is drawn per band), a channel survey ("Survey channels…": hops the laptop's adapter over the wfb channels, ~20 s with the link down, and shows the airtime of the Wi-Fi frames heard on each, the networks and their strength, and our own wfb frames apart; also `sudo python3 src/tdoa/stream/survey.py` in a terminal), listening, and Record (per-second `metrics.csv`, audio, `status.jsonl`).
+- **Field test GUI**: `uv run --extra gui tdoa-fieldtest [--host drifter3]` (several buoys at once: `--host drifter2,drifter3`, a wfb_rx per buoy on the one adapter, a column of readouts, a spectrogram and a colour in each plot per buoy, a row per buoy per second in `metrics.csv`, test calls and settings to all buoys or one; all buoys share the laptop's channel) runs wfb_rx itself and shows a scrolling spectrogram (dropouts in black; shown and played 3 s behind live by default so it scrolls smoothly despite the robust link's ~2 s bursts, "Smoothing"), signal strength, SNR, on-air and residual loss, error correction, latency, the buoy's core voltage / power flags / temperature, GPS and PPS lock and its link settings, and distance to the buoy over time and signal strength against it (from the laptop's GPS if gpsd has a fix, else a reference: `--ref LAT,LON`, typed in, or "Buoy is here" at the start); with controls for test calls, transmit power, the link profile and the channel (2.4 or 5 GHz: retunes the buoy over ssh, then the laptop's adapter, asking for the password if sudo needs one; a red warning if the two ends differ; signal vs distance is drawn per band), a channel survey ("Survey channels…": hops the laptop's adapter over the wfb channels, ~20 s with the link down, and shows the airtime of the Wi-Fi frames heard on each, the networks and their strength, and our own wfb frames apart; also `sudo python3 src/tdoa/receive/survey.py` in a terminal), listening, and Record (per-second `metrics.csv`, audio, `status.jsonl`).
 - `uv run tdoa-linkreport DIR/metrics.csv [--png link.png] [--unit 3]` tabulates a field test recording's audio loss, coverage, latency and signal by distance band (a table per buoy).
 - On the laptop: `uv run tdoa-stream-rx` shows a live table of all units; `--out DIR` saves each unit's audio (wav + per-packet timing CSV), `stats.csv` and `status.jsonl`; `--play UNIT` listens through `pw-play` (or `aplay` without PipeWire).
 - `tdoa-stream-tx --source test --unit 9 --dest 127.0.0.1:5600` sends a synthetic signal from any machine, for testing without a recorder.
@@ -63,25 +63,39 @@ recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  wfb_tx  ~radio~  wfb_r
   uv run tdoa-testcall --clear --hosts drifter2,drifter3
   ```
   Checked over the radio on drifter3: received calls match the scheduled waveform at the packets' GPS times (correlation 1.000, offset 0 µs).
-- For the future GUI, `tdoa.stream.rx.Receiver` hands out contiguous `Block`s (samples, GPS time of the first sample, rate, a valid flag for zero-filled gaps) per unit, plus the latest status, from a background thread.
+- For the future GUI, `tdoa.receive.rx.Receiver` hands out contiguous `Block`s (samples, GPS time of the first sample, rate, a valid flag for zero-filled gaps) per unit, plus the latest status, from a background thread.
 
 Measured on drifter2 and drifter3, 2026-11-03, over the house Wi-Fi: 0% packet loss, ~30 ms from capture to the laptop, streamed samples identical to the recording (filtered the same way), and real-time timestamps within -6 to +14 µs of the offline `pps-audio` clock. On the Pi 3B+ the sender uses ~9% of one core, and the recorder 2% (1.3% without the tap).
 
-The `tdoa.stream` package only uses the standard library and numpy, because `push.sh` copies it to the Pis (`/home/admin/drifter/py`), which have no scipy.
+The buoy side (`tdoa.common`, `tdoa.drifter`) only uses the standard library and numpy; see Package layout below.
 
-## Modules
+## Package layout
+The `tdoa` package is split by where the code runs:
+
+| subpackage | runs on | contents |
+|---|---|---|
+| `common/` | everywhere, including the buoys | `protocol.py` (wire formats), `clock.py` (real-time capture clock), `dsp.py` (streaming decimator), `status.py` (buoy status), `testcalls.py` (synthetic test calls and `tdoa-testcall`) |
+| `drifter/` | the buoys | `tx.py` (stream_tx) |
+| `receive/` | base station and laptop | `rx.py` (reassembly, recording and playback of the streams), `wfbstats.py` (wfb_rx link statistics), `metrics.py` (per-second link metrics), `survey.py` (channel survey), `linkreport.py` (`tdoa-linkreport`) |
+| `base/` | base station | the web app (`tdoa-base`) |
+| `gui/` | laptop | the review GUI (`tdoa-gui`) and the field test GUI (`tdoa-fieldtest`) |
+| `analysis/` | laptop | offline processing of recordings (below) |
+
+`common/` and `drifter/` only use the standard library and numpy, because `push.sh` copies them to the Pis (`/home/admin/drifter/py`), which have no scipy; `tests/test_stream.py` checks this.
+
+### Analysis modules (`tdoa.analysis`)
 - `io.py`: readers for the `.wav` (tolerates the placeholder header arecord leaves when killed), `.log`, `.gps` and `.tim` files written by `drifter/deploy.sh` and `drifter/recorder.py`.
 - `detect.py`
   - `detect_upcalls`: spectrogram correlation against a bank of upsweep kernels (Mellinger & Clark 2000) on audio decimated to 2205 Hz, then contour tracing with sweep and linearity checks to reject flat tones and broadband knocks.
   - `detect_transients`: band energy above a rolling noise floor, with hysteresis.
   - Both refine an `onset` at the full sample rate with a causal filter (synthetic knocks: ~0.1 ms error). Onsets of tonal calls are fuzzy (tens of ms) because calls fade in, so call TDOAs should come from cross-correlating the calls, not from differencing onsets.
 - `timing.py`: maps sample index to GPS time per file (see Timing below); `ppsdetect.py` finds PPS edges recorded on channel 2.
-- `stream/`: live streaming: `protocol.py` (wire formats), `dsp.py` (streaming decimator), `clock.py` (real-time capture clock), `status.py`, `tx.py`, `rx.py`, `testcalls.py` (synthetic test calls and `tdoa-testcall`).
 - `cache.py`: on-disk cache for slow per-file results (PPS clocks), keyed by path, size and mtime.
+- `session.py`: a set of loaded recordings with their clocks and GPS tracks, for interactive viewing (the review GUI).
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
 
 ## Timing
-Each file's samples are mapped to GPS time by a linear clock (`tdoa.timing.FileClock`: time of sample 0 plus the true sample rate). `--clock best` (the default, also in the GUI) uses the most accurate source available for each file:
+Each file's samples are mapped to GPS time by a linear clock (`tdoa.analysis.timing.FileClock`: time of sample 0 plus the true sample rate). `--clock best` (the default, also in the GUI) uses the most accurate source available for each file:
 
 | method | needs | accuracy |
 |---|---|---|

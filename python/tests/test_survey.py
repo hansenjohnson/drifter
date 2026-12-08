@@ -2,7 +2,7 @@ import struct
 
 import pytest
 
-from tdoa.stream.survey import ChannelStats, airtime_us, channel_mhz, parse_80211, parse_radiotap, table_row
+from tdoa.receive.survey import ChannelStats, airtime_us, channel_mhz, parse_80211, parse_radiotap, table_row
 
 EXT, NS = 1 << 31, 1 << 29
 

@@ -3,8 +3,8 @@
 import json
 import time
 
-from tdoa.stream import status as S
-from tdoa.stream.status import describe_storage
+from tdoa.common import status as S
+from tdoa.common.status import describe_storage
 
 
 def test_recorder_state_ages(tmp_path):

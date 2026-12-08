@@ -1,6 +1,6 @@
 """The per-second link metrics (metrics.csv) of the field test GUI and the base station.
 
-One row per buoy per second: the radio link (wfb_rx's statistics), the audio stream (tdoa.stream.rx's
+One row per buoy per second: the radio link (wfb_rx's statistics), the audio stream (tdoa.receive.rx's
 counters), the buoy's own status (health, GPS, radio) and its distance from the receiver. The field
 test GUI (tdoa-fieldtest, Record) and the base station's web app (tdoa-base, always) write the same
 columns, so tdoa-linkreport reads either. No GUI libraries (runs on the base station).
@@ -11,7 +11,7 @@ station's GPS HAT on the base station), or ref_lat/ref_lon for a typed-in refere
 
 from __future__ import annotations
 
-from .testcalls import distance_m
+from ..common.testcalls import distance_m
 
 METRICS_FIELDS = ["time", "unit", "dt", "frames", "frags", "frags_lost", "raw_loss_pct", "fec_recovered", "lost_after_fec",
                   "dec_err", "rssi", "rssi_min", "rssi_max", "snr", "snr_min", "snr_max", "pkts", "lost",

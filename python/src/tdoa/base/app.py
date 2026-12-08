@@ -29,7 +29,7 @@ from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from ..stream import status as S
+from ..common import status as S
 from . import control, wifi
 from .hub import Hub
 

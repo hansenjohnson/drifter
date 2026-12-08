@@ -1,9 +1,9 @@
 """stream_tx: send a buoy's live hydrophone audio and status to the boat (runs on the Pi).
 
-    PYTHONPATH=/home/admin/drifter/py python3 -m tdoa.stream.tx --dest 192.168.1.121:5600
-    python3 -m tdoa.stream.tx --source test --unit 9 --dest 127.0.0.1:5600   # synthetic, any machine
+    PYTHONPATH=/home/admin/drifter/py python3 -m tdoa.drifter.tx --dest 192.168.1.121:5600
+    python3 -m tdoa.drifter.tx --source test --unit 9 --dest 127.0.0.1:5600   # synthetic, any machine
 
-Test calls (tdoa.stream.testcalls; schedule them with tdoa-testcall) are mixed into the outgoing
+Test calls (tdoa.common.testcalls; schedule them with tdoa-testcall) are mixed into the outgoing
 audio only, at their GPS times, from the schedule in --testcall-file.
 
 Reads recorder.py's tap (--tap), low-passes and decimates channel 1 (the hydrophone) to --rate,
@@ -25,12 +25,12 @@ from typing import Callable, Iterator
 
 import numpy as np
 
-from . import protocol as P
-from . import status as S
-from . import testcalls
-from .clock import ALSA_TS_LATENCY_S, CaptureClock
-from .dsp import Decimator
-from .testcalls import TestSchedule
+from ..common import protocol as P
+from ..common import status as S
+from ..common import testcalls
+from ..common.clock import ALSA_TS_LATENCY_S, CaptureClock
+from ..common.dsp import Decimator
+from ..common.testcalls import TestSchedule
 
 
 def default_unit() -> str:

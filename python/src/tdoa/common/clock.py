@@ -9,14 +9,14 @@ import numpy as np
 # How far the kernel capture timestamps run behind the audio (ADC filter + DMA). Measured on drifter2
 # and drifter3, 2026-11-03: the PPS edge recorded on channel 2 is 0.978 ms (0.978, 0.979) earlier than
 # a line through the .tim timestamps predicts (HiFiBerry PCM1863, 44.1 kHz, 1024-frame periods).
-# tdoa.timing uses this constant too.
+# tdoa.analysis.timing uses this constant too.
 ALSA_TS_LATENCY_S = 0.978e-3
 
 
 class CaptureClock:
     """Maps capture frame index -> GPS time from recent (frame, timestamp) pairs.
 
-    Like tdoa.timing.fit_line(late_only=True): timestamps are only ever late (interrupt latency),
+    Like tdoa.analysis.timing.fit_line(late_only=True): timestamps are only ever late (interrupt latency),
     so the line is fitted, timestamps far above it are dropped, and it is then lowered to the
     least-delayed ones. Refitted at most every `refit_s` seconds over the last `window_s`.
     Until there are enough points it uses the latest timestamp and the nominal rate.

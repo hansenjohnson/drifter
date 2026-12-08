@@ -235,7 +235,7 @@ echo ""
 # a GPS fix or PPS time sync. Until chrony locks to PPS the clock is the Pi's stale boot time (no
 # RTC); chrony steps it when the GPS first gives it time (makestep in chrony.conf). That is all
 # recorded: the .gps logs record PPS from the fix on, files recorded before it are re-timed in
-# post-processing (tdoa.timing.carried_offsets), and each stream packet is marked with the clock's
+# post-processing (tdoa.analysis.timing.carried_offsets), and each stream packet is marked with the clock's
 # state then (TIMING_SYSTEM before the lock, TIMING_GPS after).
 GPS_MODE=$(gpspipe -w -n 4 -x 2 | grep -o '"mode":[0-9]*' | tail -n 1 | cut -d':' -f2)
 case "$GPS_MODE" in

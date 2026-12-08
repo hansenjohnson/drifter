@@ -9,12 +9,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tdoa import timing
-from tdoa.stream import protocol as P
-from tdoa.stream.clock import ALSA_TS_LATENCY_S, CaptureClock
-from tdoa.stream.dsp import Decimator
-from tdoa.stream.rx import Receiver, UnitStream
-from tdoa.stream.tx import Streamer, synthetic_source
+from tdoa.analysis import timing
+from tdoa.common import protocol as P
+from tdoa.common.clock import ALSA_TS_LATENCY_S, CaptureClock
+from tdoa.common.dsp import Decimator
+from tdoa.receive.rx import Receiver, UnitStream
+from tdoa.drifter.tx import Streamer, synthetic_source
 
 FS = 44100
 T0 = 1793735000.25
@@ -200,7 +200,7 @@ def test_receiver_over_udp():
 
 
 def test_rx_command_line_writes_files(tmp_path):
-    from tdoa.stream import rx
+    from tdoa.receive import rx
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -218,7 +218,7 @@ def test_rx_command_line_writes_files(tmp_path):
                     "--latency", "0.2"]) == 0
     wavs = list((tmp_path / "unit7").glob("stream-*.wav"))
     assert len(wavs) == 1
-    from tdoa.io import wav_info
+    from tdoa.analysis.io import wav_info
     assert wav_info(wavs[0]).n_frames == sum(p.n for p in ps)
     assert (tmp_path / "stats.csv").read_text().count("\n") >= 2
     assert json.loads((tmp_path / "status.jsonl").read_text().splitlines()[0])["gps"]["sats"] == [9, 12]
@@ -226,24 +226,27 @@ def test_rx_command_line_writes_files(tmp_path):
 
 # --- the Pi side must run without the rest of the package or scipy -----------------
 
-def test_stream_package_imports_only_stdlib_and_numpy():
-    pkg = Path(__file__).resolve().parents[1] / "src" / "tdoa" / "stream"
+def test_pi_packages_import_only_stdlib_numpy_and_common():
+    """tdoa.common and tdoa.drifter are all push.sh copies to the Pis (with tdoa/__init__.py)."""
+    src = Path(__file__).resolve().parents[1] / "src" / "tdoa"
     allowed = set(sys.stdlib_module_names) | {"numpy"}
-    for f in pkg.glob("*.py"):
-        for node in ast.walk(ast.parse(f.read_text())):
-            if isinstance(node, ast.Import):
-                names = [a.name.split(".")[0] for a in node.names]
-            elif isinstance(node, ast.ImportFrom):
-                assert node.level <= 1, f"{f.name} imports outside tdoa.stream"
-                names = [] if node.level else [node.module.split(".")[0]]
-            else:
-                continue
-            assert set(names) <= allowed, f"{f.name} imports {names}"
+    for pkg in ("common", "drifter"):
+        for f in (src / pkg).glob("*.py"):
+            for node in ast.walk(ast.parse(f.read_text())):
+                if isinstance(node, ast.Import):
+                    names = [a.name.split(".")[0] for a in node.names]
+                elif isinstance(node, ast.ImportFrom):
+                    within = node.level == 1 or (node.level == 2 and (node.module or "").split(".")[0] == "common")
+                    assert node.level == 0 or within, f"{pkg}/{f.name} imports from outside tdoa.common"
+                    names = [] if node.level else [node.module.split(".")[0]]
+                else:
+                    continue
+                assert set(names) <= allowed, f"{pkg}/{f.name} imports {names}"
 
 
 def test_player_never_blocks_and_stops_when_the_player_exits():
     import time
-    from tdoa.stream.rx import Player
+    from tdoa.receive.rx import Player
 
     p = Player("sleep 3", 8820)  # never reads: the pipe fills at once
     t = time.perf_counter()

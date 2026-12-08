@@ -5,7 +5,7 @@
     uv run --extra gui tdoa-fieldtest --host drifter2,drifter3  # both at once
 
 Starts wfb_rx itself, one per buoy on its radio port (its unit number), all on the laptop's one adapter
-(radio/install-wfb.sh --boat must have been run), and receives the streams with tdoa.stream.rx. Shows,
+(radio/install-wfb.sh --boat must have been run), and receives the streams with tdoa.receive.rx. Shows,
 for each buoy, signal strength, SNR, on-air and residual packet loss, error correction, latency, the
 buoy's core voltage / throttling / temperature, GPS and PPS lock, and its radio settings, each second:
 a column of readouts and a spectrogram per buoy, and a curve per buoy in each plot (one colour per
@@ -20,7 +20,7 @@ an IP connection to the buoys: shore Wi-Fi or a hotspot both join. They go to al
 radio link is one-way. The channel (2.4 or 5 GHz band) is changed on every buoy and the laptop: the
 buoys over ssh first, then the laptop's adapter (as root: sudo, or pkexec asks for the password);
 all buoys must share the laptop's channel. "Survey channels" shows how busy each channel is at the
-laptop (tdoa/stream/survey.py; the link drops out while it runs).
+laptop (tdoa/receive/survey.py; the link drops out while it runs).
 """
 
 from __future__ import annotations
@@ -45,12 +45,12 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDoubleSpinBo
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMainWindow, QPushButton,
                                QScrollArea, QSpinBox, QSplitter, QVBoxLayout, QWidget)
 
-from ..stream import testcalls
-from ..stream.metrics import METRICS_FIELDS
-from ..stream.rx import DEFAULT_PLAY_CMD, Player, Receiver, UnitRecorder
-from ..stream.status import GpsdWatcher, describe_storage
-from ..stream.testcalls import distance_m
-from ..stream.wfbstats import WfbReceiver, find_adapter
+from ..common import testcalls
+from ..receive.metrics import METRICS_FIELDS
+from ..receive.rx import DEFAULT_PLAY_CMD, Player, Receiver, UnitRecorder
+from ..common.status import GpsdWatcher, describe_storage
+from ..common.testcalls import distance_m
+from ..receive.wfbstats import WfbReceiver, find_adapter
 from .surveyview import SurveyWindow
 
 REPO = Path(__file__).resolve().parents[4]
@@ -716,7 +716,7 @@ class FieldTest(QMainWindow):
 
     def _testcall(self, args: list[str]) -> None:
         self.cmd_msg.setText(f"test call: sending to {self.targets()}…")
-        self.runner.run("test call", [sys.executable, "-m", "tdoa.stream.testcalls", *args, "--hosts", self.targets()])
+        self.runner.run("test call", [sys.executable, "-m", "tdoa.common.testcalls", *args, "--hosts", self.targets()])
 
     def set_power(self) -> None:
         value = "default" if self.power_default.isChecked() else str(self.power.value())

@@ -29,7 +29,7 @@ TIMING_GPS = 2      # kernel capture timestamps with chrony locked to PPS (~10-2
 CODEC_S16 = 0       # 16-bit little-endian PCM, mono
 
 # Audio packet flags
-FLAG_TEST = 1       # a synthetic test call (tdoa.stream.testcalls) is mixed into these samples
+FLAG_TEST = 1       # a synthetic test call (tdoa.common.testcalls) is mixed into these samples
 
 TAP_MAGIC, AUDIO_MAGIC, STATUS_MAGIC = b"DRTP", b"DRFA", b"DRFS"
 

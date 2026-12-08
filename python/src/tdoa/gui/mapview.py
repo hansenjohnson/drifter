@@ -12,7 +12,7 @@ from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QCheckBox, QGraphicsPixmapItem, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ..session import Session, distance_m
+from ..analysis.session import Session, distance_m
 
 R_EARTH = 6378137.0
 HALF = math.pi * R_EARTH

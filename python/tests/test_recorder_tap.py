@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tdoa.io import parse_tim, read_wav, scan
-from tdoa.stream import protocol as P
+from tdoa.analysis.io import parse_tim, read_wav, scan
+from tdoa.common import protocol as P
 
 REPO = Path(__file__).resolve().parents[2]
 FS, PERIOD, T0 = 44100, 1024, 1793735000.5

@@ -16,13 +16,13 @@ dependencies = [
 
 [project.scripts]
 tdoa-base = "tdoa.base.app:main"
-tdoa-detect = "tdoa.cli:main"
+tdoa-detect = "tdoa.analysis.cli:main"
 tdoa-gui = "tdoa.gui.app:main"
 tdoa-fieldtest = "tdoa.gui.fieldtest:main"
-tdoa-linkreport = "tdoa.linkreport:main"
-tdoa-stream-rx = "tdoa.stream.rx:main"
-tdoa-stream-tx = "tdoa.stream.tx:main"
-tdoa-testcall = "tdoa.stream.testcalls:main"
+tdoa-linkreport = "tdoa.receive.linkreport:main"
+tdoa-stream-rx = "tdoa.receive.rx:main"
+tdoa-stream-tx = "tdoa.drifter.tx:main"
+tdoa-testcall = "tdoa.common.testcalls:main"
 
 [project.optional-dependencies]
 gui = [

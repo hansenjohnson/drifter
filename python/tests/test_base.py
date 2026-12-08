@@ -16,9 +16,9 @@ from fastapi.testclient import TestClient  # noqa: E402
 from tdoa.base import app as A  # noqa: E402
 from tdoa.base import control as C  # noqa: E402
 from tdoa.base.hub import Hub, LinkTail  # noqa: E402
-from tdoa.stream import protocol as P  # noqa: E402
-from tdoa.stream.rx import UnitStats  # noqa: E402
-from tdoa.stream.tx import Streamer, synthetic_source  # noqa: E402
+from tdoa.common import protocol as P  # noqa: E402
+from tdoa.receive.rx import UnitStats  # noqa: E402
+from tdoa.drifter.tx import Streamer, synthetic_source  # noqa: E402
 
 # lines as wfb_rx prints them (see test_wfbstats.py)
 ANT = "1199685493\tRX_ANT\t5825:1:20\t1\t73:-34:-33:-32:13:29:34\n"
@@ -574,8 +574,8 @@ def test_chart_tile_ranges():
 def test_hub_writes_metrics_csv_like_the_field_test_gui(hub, tmp_path):
     import csv
 
-    from tdoa import linkreport
-    from tdoa.stream.metrics import METRICS_FIELDS
+    from tdoa.receive import linkreport
+    from tdoa.receive.metrics import METRICS_FIELDS
 
     class FakeGps:  # the base station's GPS: 0.01 deg (~1.1 km) north of the buoy
         def summary(self):

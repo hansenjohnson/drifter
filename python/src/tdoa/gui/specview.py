@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDoubleSpinB
                                QHBoxLayout, QLabel, QPushButton, QStyle, QVBoxLayout, QWidget)
 from scipy import signal
 
-from ..session import Session
+from ..analysis.session import Session
 from .mapview import unit_color
 from .player import Player, prepare
 

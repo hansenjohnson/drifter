@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from tdoa.stream.wfbstats import WfbReceiver, parse_line
+from tdoa.receive.wfbstats import WfbReceiver, parse_line
 
 # lines as wfb_rx prints them (src/rx.cpp), from the bench test on 2026-11-04
 ANT = "1199685493\tRX_ANT\t5825:1:20\t1\t73:-34:-33:-32:13:29:34\n"

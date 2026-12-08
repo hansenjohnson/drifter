@@ -163,7 +163,7 @@ class TestSchedule:
 
 
 def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
-    """Great-circle distance between (lat, lon) points in metres (as tdoa.session.distance_m)."""
+    """Great-circle distance between (lat, lon) points in metres (as tdoa.analysis.session.distance_m)."""
     la1, lo1, la2, lo2 = map(math.radians, (*a, *b))
     h = math.sin((la2 - la1) / 2) ** 2 + math.cos(la1) * math.cos(la2) * math.sin((lo2 - lo1) / 2) ** 2
     return 2 * 6371008.8 * math.asin(math.sqrt(h))
@@ -171,7 +171,7 @@ def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
 
 # --- schedule file and command line ------------------------------------------------
 
-DEFAULT_FILE = "/home/admin/drifter/testcall.json"  # read by stream_tx (tdoa.stream.tx --testcall-file)
+DEFAULT_FILE = "/home/admin/drifter/testcall.json"  # read by stream_tx (tdoa.drifter.tx --testcall-file)
 
 
 def load_schedule(path: str) -> TestSchedule | None:
@@ -277,7 +277,7 @@ def main(argv: list[str] | None = None) -> int:
                            ("--delay-ms", a.delay_ms), ("--source", a.source), ("--sound-speed", a.sound_speed)):
                 if v not in (None, 0, 0.0, ""):
                     args += [opt, str(v)]
-        remote = "PYTHONPATH=/home/admin/drifter/py python3 -m tdoa.stream.testcalls " + shlex.join(args)
+        remote = "PYTHONPATH=/home/admin/drifter/py python3 -m tdoa.common.testcalls " + shlex.join(args)
         rc = 0
         for h in a.hosts.split(","):
             r = subprocess.run(["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", _ssh_target(h), remote],

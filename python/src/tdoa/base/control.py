@@ -2,7 +2,7 @@
 
 The radio link is one-way (buoys transmit, the base station listens), so this needs the buoy on the
 same network as the base station (Wi-Fi). It uses the scripts already on the buoy: wfb-radio.sh for
-the radio, tdoa.stream.testcalls for test calls, deploy.env for the recorder's settings (deploy.sh
+the radio, tdoa.common.testcalls for test calls, deploy.env for the recorder's settings (deploy.sh
 reads it), and systemctl. The base station's user needs an ssh key the buoys accept (push.sh installs
 it) and the buoys' admin user passwordless sudo (as push.sh already requires).
 """
@@ -18,7 +18,7 @@ import shlex
 import socket
 import time
 
-from ..stream import testcalls
+from ..common import testcalls
 
 DRIFTER_USER = os.environ.get("DRIFTER_USER", "admin")
 REMOTE_DIR = f"/home/{DRIFTER_USER}/drifter"
@@ -182,7 +182,7 @@ def settings_commands(change: dict, now: float | None = None) -> list[tuple[str,
                      "sudo -n systemctl restart deploy"))
     if "testcall" in change and change["testcall"] is not None:
         tc = change["testcall"]
-        py = f"PYTHONPATH={REMOTE_DIR}/py python3 -m tdoa.stream.testcalls"
+        py = f"PYTHONPATH={REMOTE_DIR}/py python3 -m tdoa.common.testcalls"
         if tc in ("off", {}) or (isinstance(tc, dict) and tc.get("kind") in (None, "off")):
             cmds.append(("test calls off", f"{py} --clear"))
         else:

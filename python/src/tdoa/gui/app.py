@@ -16,11 +16,11 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
                                QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..detect import TransientParams, UpcallParams
-from ..io import Recording, from_paths, scan
-from ..pipeline import COLUMNS, Config, process_safe, read_csv, write_csv
-from ..session import Session
-from ..timing import METHODS, FileClock, file_clock
+from ..analysis.detect import TransientParams, UpcallParams
+from ..analysis.io import Recording, from_paths, scan
+from ..analysis.pipeline import COLUMNS, Config, process_safe, read_csv, write_csv
+from ..analysis.session import Session
+from ..analysis.timing import METHODS, FileClock, file_clock
 from .mapview import MapView
 from .specview import SpecView, detection_times
 

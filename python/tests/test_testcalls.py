@@ -5,9 +5,9 @@ from datetime import datetime, timezone
 import numpy as np
 import pytest
 
-from tdoa.stream import protocol as P
-from tdoa.stream import testcalls as T
-from tdoa.stream.tx import Streamer, synthetic_source
+from tdoa.common import protocol as P
+from tdoa.common import testcalls as T
+from tdoa.drifter.tx import Streamer, synthetic_source
 
 FS = 8820.0
 T0 = 1793735000.25
@@ -135,10 +135,10 @@ def test_cli_writes_schedule_and_runs_on_hosts(tmp_path, monkeypatch, capsys):
     assert T.main(["upcall", "--every", "60", "--at", "2026-11-04T17:00:00", "--hosts", "drifter2,drifter3"]) == 0
     assert [c[-2] for c in calls] == ["admin@drifter2.local", "admin@drifter3.local"]
     assert calls[0][-1] == calls[1][-1]  # same command, same absolute start, on every buoy
-    assert "tdoa.stream.testcalls" in calls[0][-1] and "--at 1793811600.000" in calls[0][-1]
+    assert "tdoa.common.testcalls" in calls[0][-1] and "--at 1793811600.000" in calls[0][-1]
     # and that command works on a buoy: run its arguments locally
     import shlex
-    remote = shlex.split(calls[0][-1].split("tdoa.stream.testcalls ", 1)[1])
+    remote = shlex.split(calls[0][-1].split("tdoa.common.testcalls ", 1)[1])
     monkeypatch.undo()
     remote[remote.index("--file") + 1] = f
     assert T.main(remote) == 0

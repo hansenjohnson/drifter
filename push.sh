@@ -9,7 +9,7 @@
 #
 # For each Pi it copies deploy.sh, recorder.py, provision.sh, the radio scripts and the services from
 # drifter/ and radio/ to /home/admin/drifter/ (all in the one folder), and the live-streaming code
-# (python/src/tdoa/stream) to /home/admin/drifter/py/. It installs and
+# (python/src/tdoa/common and drifter) to /home/admin/drifter/py/. It installs and
 # enables deploy.service, installs stream.service without enabling it, and writes a VERSION file
 # (the git commit of this repo, recorded in every .log). It then restarts recording and shows the
 # start of its log; the new run starts a new dep_NN folder. With --provision it runs provision.sh
@@ -95,11 +95,13 @@ push_one() {
     if [[ "$host" == *:* ]]; then rsync_dest="$user@[$host]"; else rsync_dest="$dest"; fi
 
     echo "==> $dest"
-    ssh "${SSH_OPTS[@]}" "$dest" "mkdir -p $REMOTE_DIR/py"
+    ssh "${SSH_OPTS[@]}" "$dest" "mkdir -p $REMOTE_DIR/py/tdoa"
     (cd "$REPO" && rsync -rtv -e "ssh ${SSH_OPTS[*]}" "${FILES[@]}" "$rsync_dest:$REMOTE_DIR/")
-    # live streaming (tdoa.stream: standard library + numpy only, so it runs on the Pi as is)
-    (cd "$REPO/python/src" && rsync -rtvR --delete --exclude __pycache__ -e "ssh ${SSH_OPTS[*]}" \
-        tdoa/__init__.py tdoa/stream/ "$rsync_dest:$REMOTE_DIR/py/")
+    # live streaming: tdoa.common and tdoa.drifter (standard library + numpy only, so they run on the
+    # Pi as is). The rest of the package is left out, and removed if an older push left it there.
+    rsync -rtv --delete --delete-excluded -e "ssh ${SSH_OPTS[*]}" --exclude __pycache__ \
+        --include /__init__.py --include '/common/***' --include '/drifter/***' --exclude '*' \
+        "$REPO/python/src/tdoa/" "$rsync_dest:$REMOTE_DIR/py/tdoa/"
 
     if [ "$PROVISION" -eq 1 ]; then
         echo "Provisioning (drivers, packages, gpsd, chrony)..."

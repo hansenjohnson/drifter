@@ -8,7 +8,7 @@ Anchors, best first ("best" picks the first one available for each file):
            ADC oscillator drifting within a file (~30 us over 4 min on a Pi
            that had just been powered up); ~1 us between edges on hardware.
            Finding the edges reads the whole file, so results are cached
-           (tdoa.cache).
+           (tdoa.analysis.cache).
   "alsa-ts": kernel capture timestamps logged by recorder.py in the .tim
            sidecar, converted to GPS time with the .gps PPS records, then
            line-fitted. Timestamp jitter is late (interrupt latency), so the
@@ -49,7 +49,7 @@ import numpy as np
 from . import cache
 from .io import GpsInfo, LogInfo, Recording, TimInfo, WavInfo
 # how far the .tim kernel timestamps run behind the audio (measured; shared with live streaming)
-from .stream.clock import ALSA_TS_LATENCY_S
+from ..common.clock import ALSA_TS_LATENCY_S
 from .ppsdetect import find_edges, label_edges
 
 # Anchors in order of preference; file_clock() falls back along this list.

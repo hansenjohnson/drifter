@@ -5,9 +5,9 @@ import soundfile as sf
 from scipy import signal
 from scipy.special import sici
 
-from tdoa.io import Recording, parse_stem, parse_tim
-from tdoa.ppsdetect import find_edges, label_edges
-from tdoa.timing import ALSA_TS_LATENCY_S, file_clock
+from tdoa.analysis.io import Recording, parse_stem, parse_tim
+from tdoa.analysis.ppsdetect import find_edges, label_edges
+from tdoa.analysis.timing import ALSA_TS_LATENCY_S, file_clock
 
 FS = 44100
 STEM = "001-UNIT1-2026-04-20_172000"
@@ -160,7 +160,7 @@ def test_mono_recording_is_never_pending(tmp_path):
 
 
 def test_carried_offsets_stay_within_a_deployment_folder(tmp_path):
-    from tdoa.timing import carried_offsets
+    from tdoa.analysis.timing import carried_offsets
     recs = []
     for dep, offsets in (("dep_01", [None, 3.0]), ("dep_02", [None, None])):
         d = tmp_path / dep

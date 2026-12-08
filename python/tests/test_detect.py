@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from scipy import signal
 
-from tdoa.detect import detect_transients, detect_upcalls
+from tdoa.analysis.detect import detect_transients, detect_upcalls
 
 FS = 44100
 

@@ -29,7 +29,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--upcall-threshold", type=float, default=UpcallParams.threshold)
     ap.add_argument("--transient-threshold", type=float, default=TransientParams.threshold_db)
     ap.add_argument("--clock", choices=["best", *METHODS], default="best",
-                    help="how to time each file's samples; 'best' uses the most accurate available (see tdoa.timing)")
+                    help="how to time each file's samples; 'best' uses the most accurate available (see tdoa.analysis.timing)")
     ap.add_argument("--plots", metavar="DIR", help="write review spectrograms to DIR")
     ap.add_argument("-j", "--jobs", type=int, default=None, help="worker processes (default: CPU count)")
     a = ap.parse_args(argv)
