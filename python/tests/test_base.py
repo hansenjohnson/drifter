@@ -214,7 +214,8 @@ def test_pages_and_status_api(hub):
     with TestClient(A.create_app(hub, background=False)) as client:
         assert "Drifter base station" in client.get("/").text
         assert client.get("/unit/2").status_code == 200 and client.get("/unit/9").status_code == 404
-        assert client.get("/static/common.js").status_code == 200
+        r = client.get("/static/common.js")
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"  # never an old copy after an update
         assert "System configuration" in client.get("/config").text
         r = client.get("/settings", follow_redirects=False)
         assert r.status_code in (302, 307) and r.headers["location"] == "/config"

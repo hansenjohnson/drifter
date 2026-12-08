@@ -138,6 +138,14 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
     app = FastAPI(title="Drifter base station", lifespan=lifespan)
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
 
+    @app.middleware("http")
+    async def revalidate(request, call_next):
+        # pages and scripts: browsers check for a newer copy each time (cheap, by ETag), so a push-base.sh
+        # update never leaves a page running against an old common.js; the map tiles set their own
+        response = await call_next(request)
+        response.headers.setdefault("Cache-Control", "no-cache")
+        return response
+
     def known(unit: str) -> str:
         if unit not in hub.units():
             raise HTTPException(404, f"no drifter {unit}")
