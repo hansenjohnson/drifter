@@ -1,0 +1,9 @@
+Testing power consumption of Alfa AWUS036ACH with DMM measuring current and supply set at 5V
+
+Test 1: 5GHz channel 165, power level 20. Average current over 3 minutes: 0.280A
+Test 2: 5GHz channel 165, power level 40. Average current over 3 minutes: 0.290A
+Test 3: 5GHz channel 165, power level 63. Average current over 3 minutes: 0.323A
+
+Testing power consumption of rasberry pi with DMM measuring current and supply set to 5V going into 5V pin on RPi
+
+Test 1: Streaming audio w/o GPS fix: 0.480A

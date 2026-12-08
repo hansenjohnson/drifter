@@ -17,7 +17,9 @@ Phases:
 The ADC gain for input 1 is raised to --gain (mixer steps: -12 dB + 0.5 dB x step) for the
 test and restored on exit; input 2 (PPS) is left as it is.
 
-    uv run python scripts/noise_monitor.py --host admin@drifter2.local
+    uv run python scripts/noise_monitor.py --host admin@drifter2.local --out ../data/noise_tests/<name>
+
+Results of earlier runs are kept in data/noise_tests/.
 """
 from __future__ import annotations
 
