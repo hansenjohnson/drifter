@@ -1,5 +1,5 @@
 #!/bin/bash
-# One-time system setup for a drifter Pi, following setup.md steps 4-9: audio and PPS
+# One-time system setup for a drifter Pi, following docs/setup.md steps 4-9: audio and PPS
 # device overlays, GPS serial port, packages, gpsd and chrony configs.
 #
 #   sudo ./provision.sh                 # on the Pi

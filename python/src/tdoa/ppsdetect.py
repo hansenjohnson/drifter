@@ -1,6 +1,6 @@
 """Find GPS pulse-per-second edges recorded on an audio channel.
 
-With the GPS hat's PPS wired into the ADC's second input (see setup.md), each
+With the GPS hat's PPS wired into the ADC's second input (see docs/setup.md), each
 rising edge marks the start of a GPS second. The ADC's input high-pass and
 anti-alias filters turn the 3.3 V step into a band-limited step followed by a
 slow decay, so edges are located as the 50% crossing between the level just

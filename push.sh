@@ -1,5 +1,5 @@
 #!/bin/bash
-# Push the recording software in src/ to one or more drifter Pis.
+# Push the drifter software (drifter/, radio/ and the live-streaming code) to one or more drifter Pis.
 #
 #   ./push.sh drifter2                  # drifter2.local, or a Host alias from ~/.ssh/config
 #   ./push.sh drifter1 drifter2 drifter3
@@ -7,8 +7,9 @@
 #   ./push.sh --provision drifter3      # first set up drivers, packages, gpsd and chrony
 #   ./push.sh --provision --wfb drifter3   # ... and the wfb-ng radio link
 #
-# For each Pi it copies deploy.sh, recorder.py, provision.sh and the services to /home/admin/drifter/
-# (and the live-streaming code, python/src/tdoa/stream, to /home/admin/drifter/py/), installs and
+# For each Pi it copies deploy.sh, recorder.py, provision.sh, the radio scripts and the services from
+# drifter/ and radio/ to /home/admin/drifter/ (all in the one folder), and the live-streaming code
+# (python/src/tdoa/stream) to /home/admin/drifter/py/. It installs and
 # enables deploy.service, installs stream.service without enabling it, and writes a VERSION file
 # (the git commit of this repo, recorded in every .log). It then restarts recording and shows the
 # start of its log; the new run starts a new dep_NN folder. With --provision it runs provision.sh
@@ -24,13 +25,16 @@ set -euo pipefail
 REMOTE_USER="admin"
 REMOTE_DIR="/home/admin/drifter"    # must match deploy.service and SCRIPT_DIR in deploy.sh
 REPO="$(cd "$(dirname "$0")" && pwd)"
-FILES=(deploy.sh recorder.py provision.sh deploy.service stream.service
-       install-wfb.sh wfb-setup.sh wfb-tx.sh wfb-tx.service wfb-power.sh wfb-radio.sh
-       net-backup.sh net-backup.service)
+# repo paths; on the Pi they all go in REMOTE_DIR
+FILES=(drifter/deploy.sh drifter/recorder.py drifter/provision.sh drifter/net-backup.sh
+       drifter/systemd/deploy.service drifter/systemd/stream.service
+       drifter/systemd/wfb-tx.service drifter/systemd/net-backup.service
+       radio/install-wfb.sh radio/wfb-setup.sh radio/wfb-tx.sh radio/wfb-power.sh radio/wfb-radio.sh)
+SOURCES=(drifter radio python/src)  # for the -dirty warning
 WFB_KEY="$HOME/.config/drifter/wfb/drone.key"   # buoy key for the wfb-ng link (wfb_keygen)
 BASE_PUB="$HOME/.config/drifter/base.pub"       # the base station's ssh key (push-base.sh fetches it)
 
-usage() { sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 RESTART=1
 PROVISION=0
@@ -50,15 +54,15 @@ done
 
 # Catch a broken setting such as CHANNELS="2 (missing quote): bash still parses it, but the
 # quote swallows the following lines and leaves EXT_DIRECTORY, SCRIPT_DIR etc. empty
-if bad=$(grep -nE '^[A-Z_]+="[^"]*$|^[A-Z_]+="[^"]*"[^"#[:space:]]' "$REPO/src/deploy.sh"); then
-    echo "src/deploy.sh has a setting with unbalanced quotes; not pushing:" >&2
+if bad=$(grep -nE '^[A-Z_]+="[^"]*$|^[A-Z_]+="[^"]*"[^"#[:space:]]' "$REPO/drifter/deploy.sh"); then
+    echo "drifter/deploy.sh has a setting with unbalanced quotes; not pushing:" >&2
     echo "$bad" >&2
     exit 1
 fi
 for var in EXT_DIRECTORY SCRIPT_DIR CHANNELS SAMPLE_RATE FILE_DURATION; do
-    val=$(bash -c "eval \"\$(sed -n '/^# Configuration/,/^STARTUP_LOG/p' '$REPO/src/deploy.sh')\"; echo \"\$$var\"")
+    val=$(bash -c "eval \"\$(sed -n '/^# Configuration/,/^STARTUP_LOG/p' '$REPO/drifter/deploy.sh')\"; echo \"\$$var\"")
     if [ -z "$val" ]; then
-        echo "src/deploy.sh: $var is empty; not pushing" >&2
+        echo "drifter/deploy.sh: $var is empty; not pushing" >&2
         exit 1
     fi
 done
@@ -66,8 +70,8 @@ done
 # Version stamp: commit (with -dirty if there are uncommitted changes), push time and who pushed
 VERSION="$(git -C "$REPO" describe --always --dirty 2>/dev/null || echo unknown)"
 VERSION_LINE="$VERSION pushed $(date -u +%Y-%m-%dT%H:%M:%SZ) by $(whoami)@$(hostname -s)"
-if [ -n "$(git -C "$REPO" status --porcelain -- src 2>/dev/null)" ]; then
-    echo "Warning: src/ has uncommitted changes; the Pi will record version $VERSION" >&2
+if [ -n "$(git -C "$REPO" status --porcelain -- "${SOURCES[@]}" 2>/dev/null)" ]; then
+    echo "Warning: ${SOURCES[*]} have uncommitted changes; the Pi will record version $VERSION" >&2
 fi
 
 # Share one SSH connection per Pi, so a password is asked for at most once
@@ -92,7 +96,7 @@ push_one() {
 
     echo "==> $dest"
     ssh "${SSH_OPTS[@]}" "$dest" "mkdir -p $REMOTE_DIR/py"
-    (cd "$REPO/src" && rsync -rtv -e "ssh ${SSH_OPTS[*]}" "${FILES[@]}" "$rsync_dest:$REMOTE_DIR/")
+    (cd "$REPO" && rsync -rtv -e "ssh ${SSH_OPTS[*]}" "${FILES[@]}" "$rsync_dest:$REMOTE_DIR/")
     # live streaming (tdoa.stream: standard library + numpy only, so it runs on the Pi as is)
     (cd "$REPO/python/src" && rsync -rtvR --delete --exclude __pycache__ -e "ssh ${SSH_OPTS[*]}" \
         tdoa/__init__.py tdoa/stream/ "$rsync_dest:$REMOTE_DIR/py/")

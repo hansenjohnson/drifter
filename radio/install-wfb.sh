@@ -2,7 +2,7 @@
 # Install the wfb-ng radio link: on a buoy (run by provision.sh --wfb) or on the boat laptop.
 #
 #   sudo ./install-wfb.sh            # buoy (transmits; wfb-tx.service, installed by push.sh)
-#   sudo ./install-wfb.sh --boat     # boat laptop (receives; src/wfb-rx.sh)
+#   sudo ./install-wfb.sh --boat     # boat laptop (receives; radio/wfb-rx.sh)
 #
 # For the Alfa AWUS036ACH (RTL8812AU), both ends:
 # - packages: dkms, iw, git, kernel headers, libpcap/libsodium headers
@@ -62,11 +62,11 @@ else
     echo "  installed"
 fi
 cat > /etc/modprobe.d/88XXau_wfb.conf <<'EOF'
-# drifter (src/install-wfb.sh): stay on USB 2; the adapter drops off the bus when the driver switches it to USB 3
+# drifter (radio/install-wfb.sh): stay on USB 2; the adapter drops off the bus when the driver switches it to USB 3
 options 88XXau_wfb rtw_switch_usb_mode=0
 EOF
 cat > /etc/modprobe.d/blacklist-rtw88_8812au.conf <<'EOF'
-# drifter (src/install-wfb.sh): wfb-ng needs the patched 88XXau_wfb driver for the RTL8812AU
+# drifter (radio/install-wfb.sh): wfb-ng needs the patched 88XXau_wfb driver for the RTL8812AU
 blacklist rtw88_8812au
 EOF
 modprobe -r rtw88_8812au 2>/dev/null || true
@@ -88,7 +88,7 @@ install -m 755 "$HERE/wfb-setup.sh" /usr/local/sbin/wfb-setup.sh
 if [ -d /etc/NetworkManager/conf.d ]; then
     # otherwise NetworkManager takes the adapter as a Wi-Fi client the moment it appears
     cat > /etc/NetworkManager/conf.d/90-drifter-wfb.conf <<'EOF'
-# drifter (src/install-wfb.sh): the wfb-ng adapter is a raw radio, not a network connection
+# drifter (radio/install-wfb.sh): the wfb-ng adapter is a raw radio, not a network connection
 [keyfile]
 unmanaged-devices=driver:rtl88xxau_wfb
 EOF
@@ -96,7 +96,7 @@ EOF
 fi
 if [ ! -f /etc/default/drifter-wfb ]; then
     cat > /etc/default/drifter-wfb <<'EOF'
-# wfb-ng radio settings (drifter repo: src/install-wfb.sh; change with src/wfb-radio.sh).
+# wfb-ng radio settings (drifter repo: radio/install-wfb.sh; change with radio/wfb-radio.sh).
 # Both ends must use the same channel (wfb-radio.sh --channel N; 1-11 for 2.4 GHz).
 WFB_CHANNEL=165          # 5825 MHz (UNII-3): no radar detection needed, allowed outdoors in the US
 WFB_TXPOWER_INDEX=20     # driver power index 1-63 (63 = max): low on the bench, within FCC limits in the field
@@ -121,7 +121,7 @@ if [ "$BOAT" -eq 1 ]; then
     echo "== Boat: monitor mode on plug-in, wfb_rx without root"
     cat > /etc/systemd/system/drifter-wfb-monitor.service <<'EOF'
 [Unit]
-Description=Put the wfb-ng adapter into monitor mode (drifter src/install-wfb.sh)
+Description=Put the wfb-ng adapter into monitor mode (drifter radio/install-wfb.sh)
 After=NetworkManager.service
 
 [Service]
@@ -129,7 +129,7 @@ Type=oneshot
 ExecStart=/usr/local/sbin/wfb-setup.sh --wait 20
 EOF
     cat > /etc/udev/rules.d/90-drifter-wfb.rules <<'EOF'
-# drifter (src/install-wfb.sh): monitor mode whenever the RTL8812AU adapter is plugged in.
+# drifter (radio/install-wfb.sh): monitor mode whenever the RTL8812AU adapter is plugged in.
 # Matched on the USB device: its network interface appears while the driver is still probing, so
 # udev does not know that interface's driver yet; the service waits for it instead.
 ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="8812", TAG+="systemd", ENV{SYSTEMD_WANTS}+="drifter-wfb-monitor.service"

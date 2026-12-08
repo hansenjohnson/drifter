@@ -15,5 +15,5 @@ wrk
 data/map/
 data/rangetest-*/
 
-# Python bytecode (tests import src/recorder.py)
+# Python bytecode (tests import drifter/recorder.py)
 __pycache__/

@@ -42,7 +42,7 @@ Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--ki
 | `lat`, `lon` | buoy position at the peak, interpolated from the GPS fixes |
 
 ## Live streaming
-Real-time audio and status from the buoys to the boat, for up to several buoys at once, over the wfb-ng radio link (setup.md step 13) or any UDP network.
+Real-time audio and status from the buoys to the boat, for up to several buoys at once, over the wfb-ng radio link (docs/setup.md step 13) or any UDP network.
 
 ```
 recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  wfb_tx  ~radio~  wfb_rx  ->  tdoa-stream-rx (laptop, port 5600)
@@ -50,8 +50,8 @@ recorder.py --tap 127.0.0.1:5700  ->  stream_tx (Pi)  ->  wfb_tx  ~radio~  wfb_r
 - `recorder.py` copies every captured chunk to a local UDP tap (`STREAM_TAP` in `deploy.sh`, on by default; it never blocks or affects recording).
 - `stream_tx` (`tdoa.stream.tx`, runs on the Pi as `stream.service`) decimates channel 1 to 8820 Hz (flat to ~3.8 kHz), and sends 40 ms packets (~141 kbps per buoy) stamped with the GPS time of their first sample and their position in the recorded file, plus a status packet every 5 s (GPS fix, chrony/PPS lock, core voltage and throttling flags, temperature, free disk, recorder file and overruns).
 - On the Pi: with the radio installed, `stream.service` runs from boot and sends to wfb_tx (`STREAM_DEST=127.0.0.1:5600` in `/home/admin/drifter/stream.env`). Without it, put the laptop's address there (e.g. `192.168.1.121:5600`) and `sudo systemctl start stream`.
-- On the laptop, with the radio: `src/wfb-rx.sh` (one wfb_rx per buoy, radio ports 1-4) forwards to port 5600.
-- Dropouts: the link defaults to wfb-ng error correction that rides through ~2 s losses (FEC blocks of 100 packets, ~4 s of audio, sent as 200 with the recovery packets spread over ~2 s, plus MCS 0 / STBC / LDPC; `src/wfb-radio.sh --profile`, setup.md step 13). The cost is latency: the buoy holds new audio while it paces out a block's recovery packets (up to ~2 s once per block, median ~0.15 s), and audio after a dropout arrives up to ~4 s late while the block is repaired, so the receiver waits up to 6 s for a missing packet before zero-filling it (`--latency`).
+- On the laptop, with the radio: `radio/wfb-rx.sh` (one wfb_rx per buoy, radio ports 1-4) forwards to port 5600.
+- Dropouts: the link defaults to wfb-ng error correction that rides through ~2 s losses (FEC blocks of 100 packets, ~4 s of audio, sent as 200 with the recovery packets spread over ~2 s, plus MCS 0 / STBC / LDPC; `radio/wfb-radio.sh --profile`, docs/setup.md step 13). The cost is latency: the buoy holds new audio while it paces out a block's recovery packets (up to ~2 s once per block, median ~0.15 s), and audio after a dropout arrives up to ~4 s late while the block is repaired, so the receiver waits up to 6 s for a missing packet before zero-filling it (`--latency`).
 - **Field test GUI**: `uv run --extra gui tdoa-fieldtest [--host drifter3]` (several buoys at once: `--host drifter2,drifter3`, a wfb_rx per buoy on the one adapter, a column of readouts, a spectrogram and a colour in each plot per buoy, a row per buoy per second in `metrics.csv`, test calls and settings to all buoys or one; all buoys share the laptop's channel) runs wfb_rx itself and shows a scrolling spectrogram (dropouts in black; shown and played 3 s behind live by default so it scrolls smoothly despite the robust link's ~2 s bursts, "Smoothing"), signal strength, SNR, on-air and residual loss, error correction, latency, the buoy's core voltage / power flags / temperature, GPS and PPS lock and its link settings, and distance to the buoy over time and signal strength against it (from the laptop's GPS if gpsd has a fix, else a reference: `--ref LAT,LON`, typed in, or "Buoy is here" at the start); with controls for test calls, transmit power, the link profile and the channel (2.4 or 5 GHz: retunes the buoy over ssh, then the laptop's adapter, asking for the password if sudo needs one; a red warning if the two ends differ; signal vs distance is drawn per band), a channel survey ("Survey channels…": hops the laptop's adapter over the wfb channels, ~20 s with the link down, and shows the airtime of the Wi-Fi frames heard on each, the networks and their strength, and our own wfb frames apart; also `sudo python3 src/tdoa/stream/survey.py` in a terminal), listening, and Record (per-second `metrics.csv`, audio, `status.jsonl`).
 - `uv run tdoa-linkreport DIR/metrics.csv [--png link.png] [--unit 3]` tabulates a field test recording's audio loss, coverage, latency and signal by distance band (a table per buoy).
 - On the laptop: `uv run tdoa-stream-rx` shows a live table of all units; `--out DIR` saves each unit's audio (wav + per-packet timing CSV), `stats.csv` and `status.jsonl`; `--play UNIT` listens through `pw-play` (or `aplay` without PipeWire).
@@ -70,7 +70,7 @@ Measured on drifter2 and drifter3, 2026-11-03, over the house Wi-Fi: 0% packet l
 The `tdoa.stream` package only uses the standard library and numpy, because `push.sh` copies it to the Pis (`/home/admin/drifter/py`), which have no scipy.
 
 ## Modules
-- `io.py`: readers for the `.wav` (tolerates the placeholder header arecord leaves when killed), `.log`, `.gps` and `.tim` files written by `src/deploy.sh` and `src/recorder.py`.
+- `io.py`: readers for the `.wav` (tolerates the placeholder header arecord leaves when killed), `.log`, `.gps` and `.tim` files written by `drifter/deploy.sh` and `drifter/recorder.py`.
 - `detect.py`
   - `detect_upcalls`: spectrogram correlation against a bank of upsweep kernels (Mellinger & Clark 2000) on audio decimated to 2205 Hz, then contour tracing with sweep and linearity checks to reject flat tones and broadband knocks.
   - `detect_transients`: band energy above a rolling noise floor, with hysteresis.
@@ -85,8 +85,8 @@ Each file's samples are mapped to GPS time by a linear clock (`tdoa.timing.FileC
 
 | method | needs | accuracy |
 |---|---|---|
-| `pps-audio` | GPS PPS wired into ADC input 2 (`CHANNELS=2`, see setup.md) | 0.6–0.9 µs RMS between edges on drifter2/3 (2026-11-03, held-out edges) |
-| `alsa-ts` | `.tim` sidecar from `src/recorder.py`, plus PPS records in the `.gps` file | 4–20 µs against the PPS edges on drifter2/3; timestamp jitter 2–10 µs |
+| `pps-audio` | GPS PPS wired into ADC input 2 (`CHANNELS=2`, see docs/setup.md) | 0.6–0.9 µs RMS between edges on drifter2/3 (2026-11-03, held-out edges) |
+| `alsa-ts` | `.tim` sidecar from `drifter/recorder.py`, plus PPS records in the `.gps` file | 4–20 µs against the PPS edges on drifter2/3; timestamp jitter 2–10 µs |
 | `mtime`, `gpsd`, `name` | metadata only (recordings made with the old arecord loop) | 50 ms – 1 s; on 2026-04-20 the anchors disagreed by 200–480 ms |
 
 `pps-audio` interpolates between the once-a-second edges rather than fitting one line, because the ADC oscillator drifts within a file: on drifter3, recording from 63 s after power-up, a single line was off by up to 30 µs over 4 minutes. The startup transient at the beginning of each session (and any mislabelled edge) is rejected. The `.tim` timestamps run a constant 0.978 ms behind the audio (ADC filter + DMA, the same on both units to 1 µs); `alsa-ts` removes it so units timed by either method agree.

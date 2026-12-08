@@ -1,4 +1,4 @@
-"""Readers for drifter deployment files as written by src/deploy.sh and src/recorder.py.
+"""Readers for drifter deployment files as written by drifter/deploy.sh and drifter/recorder.py.
 
 Each recording interval produces files sharing a stem:
     NNN-UNIT<id>-YYYY-MM-DD_HHMMSS.{wav,log,gps}

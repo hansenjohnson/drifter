@@ -3,7 +3,7 @@
 Anchors, best first ("best" picks the first one available for each file):
 
   "pps-audio": GPS PPS edges recorded on channel 2 of the wav (hardware mod,
-           see setup.md). Each edge is a whole GPS second at a known sample.
+           see docs/setup.md). Each edge is a whole GPS second at a known sample.
            The clock interpolates between the edges, so it also follows the
            ADC oscillator drifting within a file (~30 us over 4 min on a Pi
            that had just been powered up); ~1 us between edges on hardware.

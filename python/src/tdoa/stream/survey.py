@@ -34,7 +34,7 @@ import sys
 import threading
 import time
 
-# as src/wfb-radio.sh --channel: US, no radar detection needed
+# as radio/wfb-radio.sh --channel: US, no radar detection needed
 CHANNELS = (1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 36, 40, 44, 48, 149, 153, 157, 161, 165)
 ETH_P_ALL = 3
 WFB_PREFIX = b"\x57\x42"  # wfb-ng's transmitter address: 57:42 + channel id (link id << 8 | radio port)

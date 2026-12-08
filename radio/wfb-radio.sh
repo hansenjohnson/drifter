@@ -1,12 +1,12 @@
 #!/bin/bash
 # Show or change the wfb-ng link settings: channel, transmit power, error correction and radio coding.
 #
-#   src/wfb-radio.sh                                     # show this machine's settings
-#   src/wfb-radio.sh --hosts drifter2,drifter3           # show the buoys'
-#   src/wfb-radio.sh --profile robust --hosts drifter3   # set a profile on a buoy (over ssh)
-#   src/wfb-radio.sh --power 30 --hosts drifter3         # transmit power
-#   src/wfb-radio.sh --channel 6 --hosts drifter3        # channel (then the laptop's too: both ends must match)
-#   sudo src/wfb-radio.sh --power 30                     # this machine (the laptop: power only matters on buoys)
+#   radio/wfb-radio.sh                                     # show this machine's settings
+#   radio/wfb-radio.sh --hosts drifter2,drifter3           # show the buoys'
+#   radio/wfb-radio.sh --profile robust --hosts drifter3   # set a profile on a buoy (over ssh)
+#   radio/wfb-radio.sh --power 30 --hosts drifter3         # transmit power
+#   radio/wfb-radio.sh --channel 6 --hosts drifter3        # channel (then the laptop's too: both ends must match)
+#   sudo radio/wfb-radio.sh --power 30                     # this machine (the laptop: power only matters on buoys)
 #
 # Profiles (what a buoy transmits with; wfb_rx learns the FEC from the stream):
 #   robust    FEC 100/200 (~4 s blocks: rides through ~2 s dropouts), MCS 0, STBC, LDPC, FEC 20 ms apart (default)

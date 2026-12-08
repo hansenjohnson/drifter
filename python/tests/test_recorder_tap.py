@@ -1,4 +1,4 @@
-"""src/recorder.py run against a fake alsaaudio, checking its files and the live-streaming tap."""
+"""drifter/recorder.py run against a fake alsaaudio, checking its files and the live-streaming tap."""
 
 import importlib.util
 import json
@@ -29,7 +29,7 @@ def recorder(monkeypatch):
     for k in ("PCM_CAPTURE", "PCM_NORMAL", "PCM_FORMAT_S16_LE", "PCM_TSTAMP_ENABLE", "PCM_TSTAMP_TYPE_GETTIMEOFDAY"):
         setattr(fake, k, 0)
     monkeypatch.setitem(sys.modules, "alsaaudio", fake)
-    spec = importlib.util.spec_from_file_location("drifter_recorder", REPO / "src" / "recorder.py")
+    spec = importlib.util.spec_from_file_location("drifter_recorder", REPO / "drifter" / "recorder.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod

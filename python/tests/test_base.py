@@ -561,7 +561,7 @@ def test_map_page_and_offline_map(hub, tmp_path):
 def test_chart_tile_ranges():
     import importlib.util
     from pathlib import Path
-    path = Path(__file__).resolve().parents[2] / "src" / "base" / "chart-tiles.py"
+    path = Path(__file__).resolve().parents[2] / "base" / "chart-tiles.py"
     spec = importlib.util.spec_from_file_location("chart_tiles", path)
     ct = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(ct)

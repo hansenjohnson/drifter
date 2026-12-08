@@ -34,7 +34,7 @@ FLAG_TEST = 1       # a synthetic test call (tdoa.stream.testcalls) is mixed int
 TAP_MAGIC, AUDIO_MAGIC, STATUS_MAGIC = b"DRTP", b"DRFA", b"DRFS"
 
 # magic, version, channels, unit, rate, frames_per_file, file_number, frame_in_file, stream_frame,
-# ts_frame, ts_sec, ts_nsec, avail, xruns, tap_drops. src/recorder.py packs the same layout
+# ts_frame, ts_sec, ts_nsec, avail, xruns, tap_drops. drifter/recorder.py packs the same layout
 # (it has no access to this package on the Pi); tests/test_recorder_tap.py checks they match.
 TAP_HEADER = struct.Struct("<4sBB8sIIIIQQqIiII")
 # magic, version, timing, codec, flags, unit, seq, session, sample_index, t_first, fs, n,

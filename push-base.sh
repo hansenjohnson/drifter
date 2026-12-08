@@ -5,8 +5,8 @@
 #   ./push-base.sh --provision          # first install the radio: driver, wfb-ng, monitor mode
 #   ./push-base.sh user@host            # another base station
 #
-# Copies the tdoa package (python/) to ~/drifter/python and the radio scripts and services
-# (src/wfb-*.sh, src/install-wfb.sh, src/base/) to ~/drifter, copies the ground key
+# Copies the tdoa package (python/) to ~/drifter/python and the radio scripts, base station scripts
+# and services (radio/, base/, base/systemd/; all in the one folder) to ~/drifter, copies the ground key
 # (~/.config/drifter/wfb/gs.key), writes a VERSION file (this repo's git commit), then runs
 # install-base.sh there: the tdoa venv, base.env, an ssh key, the hotspot, and the drifterbase-wfb-rx,
 # drifterbase-web and drifterbase-wifi services (restarted to run the new code). The base user needs passwordless
@@ -32,14 +32,14 @@ for arg in "$@"; do
 done
 SSH_OPTS=(-o ConnectTimeout=10 -o ServerAliveInterval=30)
 
-VERSION="$(git -C "$REPO" rev-parse --short HEAD)$(git -C "$REPO" diff --quiet HEAD -- src python/src || echo -dirty)"
+VERSION="$(git -C "$REPO" rev-parse --short HEAD)$(git -C "$REPO" diff --quiet HEAD -- radio base python/src || echo -dirty)"
 echo "== $DEST (version $VERSION)"
 ssh "${SSH_OPTS[@]}" "$DEST" 'sudo -n true 2>/dev/null || { echo "sudo on $(hostname) needs a password; push-base.sh expects passwordless sudo" >&2; exit 1; }
 mkdir -p ~/drifter/python'
 
-rsync -a -e "ssh ${SSH_OPTS[*]}" \
-    "$REPO"/src/{install-wfb.sh,wfb-setup.sh,wfb-rx.sh,wfb-radio.sh,wfb-power.sh} \
-    "$REPO"/src/base/ "$DEST:drifter/"
+rsync -a -e "ssh ${SSH_OPTS[*]}" --exclude systemd/ --exclude README.md --exclude __pycache__ \
+    "$REPO"/radio/{install-wfb.sh,wfb-setup.sh,wfb-rx.sh,wfb-radio.sh,wfb-power.sh} \
+    "$REPO"/base/ "$REPO"/base/systemd/ "$DEST:drifter/"
 rsync -a --delete -e "ssh ${SSH_OPTS[*]}" --exclude __pycache__ --exclude .venv \
     "$REPO"/python/{pyproject.toml,uv.lock,README.md,.python-version,src} "$DEST:drifter/python/"
 echo "$VERSION" | ssh "${SSH_OPTS[@]}" "$DEST" 'cat > ~/drifter/VERSION'

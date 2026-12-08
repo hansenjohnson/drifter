@@ -1,10 +1,10 @@
 #!/bin/bash
 # Boat side of the wfb-ng link: receive buoys and forward them to tdoa-stream-rx (UDP 127.0.0.1:5600).
 #
-#   src/wfb-rx.sh [radio_port ...]          # default: 1 2 3 4 (one per buoy: the unit number)
+#   radio/wfb-rx.sh [radio_port ...]          # default: 1 2 3 4 (one per buoy: the unit number)
 #   cd python && uv run tdoa-stream-rx      # in another terminal (its jitter buffer waits for repairs)
 #
-# Needs src/install-wfb.sh --boat (driver, monitor mode on plug-in, wfb_rx allowed to capture)
+# Needs radio/install-wfb.sh --boat (driver, monitor mode on plug-in, wfb_rx allowed to capture)
 # and the ground key in ~/.config/drifter/wfb/gs.key (or $WFB_GS_KEY). One wfb_rx per port, so
 # each buoy keeps its own error-correction stream; their statistics go to ~/.cache/drifter/wfb/.
 

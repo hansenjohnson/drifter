@@ -41,7 +41,7 @@ python/.venv/bin/python -c "import tdoa.base.app, scipy; print('  ok, python', _
 echo "== Settings"
 if [ ! -f base.env ]; then
     cat > base.env <<EOF
-# drifter base station settings (src/base/install-base.sh); restart the services after a change:
+# drifter base station settings (base/install-base.sh); restart the services after a change:
 #   sudo systemctl restart drifterbase-wfb-rx drifterbase-web
 # Read by systemd as well as bash: comments only on their own lines, no \$VARIABLES.
 # The buoys' radio ports (their unit numbers) to receive:

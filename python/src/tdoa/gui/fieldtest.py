@@ -5,7 +5,7 @@
     uv run --extra gui tdoa-fieldtest --host drifter2,drifter3  # both at once
 
 Starts wfb_rx itself, one per buoy on its radio port (its unit number), all on the laptop's one adapter
-(src/install-wfb.sh --boat must have been run), and receives the streams with tdoa.stream.rx. Shows,
+(radio/install-wfb.sh --boat must have been run), and receives the streams with tdoa.stream.rx. Shows,
 for each buoy, signal strength, SNR, on-air and residual packet loss, error correction, latency, the
 buoy's core voltage / throttling / temperature, GPS and PPS lock, and its radio settings, each second:
 a column of readouts and a spectrogram per buoy, and a curve per buoy in each plot (one colour per
@@ -14,7 +14,7 @@ audio and the status packets. Distance to each buoy (and signal strength against
 from the laptop's GPS if gpsd has a fix, else from a fixed reference: --ref LAT,LON, typed in, or a
 buoy's position at the start.
 
-Test calls and link settings are changed over ssh (tdoa-testcall, src/wfb-radio.sh), which needs
+Test calls and link settings are changed over ssh (tdoa-testcall, radio/wfb-radio.sh), which needs
 an IP connection to the buoys: shore Wi-Fi or a hotspot both join. They go to all buoys or one
 ("Send test calls and settings to"); test calls sent to all start at the same GPS time on each. The
 radio link is one-way. The channel (2.4 or 5 GHz band) is changed on every buoy and the laptop: the
@@ -474,7 +474,7 @@ class FieldTest(QMainWindow):
             "laptop's adapter (as root: you may be asked for your password). All buoys share the laptop's one "
             "adapter, so they must all be on the same channel. Saved, so they stay on it after a reboot.\n"
             "On 2.4 GHz, keep away from the channel of the Wi-Fi or hotspot used for ssh. Without ssh: "
-            "sudo src/wfb-radio.sh --channel N on each end.")
+            "sudo radio/wfb-radio.sh --channel N on each end.")
         channel_b = QPushButton("Set")
         channel_b.clicked.connect(self.set_channel)
         for col, w in enumerate((QLabel("Power"), self.power, self.power_default, apply_b)):

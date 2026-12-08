@@ -5,11 +5,17 @@ Overview of raspberry pi drifter setup
 This documents the hardware and software used to develop an open-source, low-cost, drifting recorder for passive acoustic monitoring during vessel surveys.
 
 ## Project structure
-`setup.md` - hardware and software setup instructions   
-`src/deploy.sh` - main script that implements recording, gps-time sync, and logging   
-`src/deploy.service` - script to add to Pi that runs src/deploy.sh at startup. On the Pi it is located in `/etc/systemd/system/deploy.service`. See `setup.md` for more information.  
-`r` - various data processing utilities (for summarizing/analyzing results after deployment)    
-`python` - whale call detection and TDOA localization tools (see `python/README.md`)    
+| Folder | What's in it |
+|---|---|
+| `drifter/` | Runs on each buoy Pi: recording (`deploy.sh`, `recorder.py`), one-time setup and the systemd services (see `drifter/README.md`) |
+| `base/` | Runs on the base station Pi: install script, GPS, offline maps, Wi-Fi fallback and its systemd services |
+| `radio/` | The wfb-ng radio link, used on both ends: install, monitor mode, transmit/receive and link settings |
+| `python/` | The `tdoa` package: live-streaming code shared by the buoys and base station, the base station web app, the laptop GUIs, and call detection / TDOA analysis (see `python/README.md`) |
+| `r/` | R utilities for summarizing and analyzing results after a deployment |
+| `docs/` | Hardware and software setup (`docs/setup.md`) and other documentation |
+| `data/` | Bench test results; field data and maps are kept here too but not tracked |
+
+`push.sh` installs the software on the drifters and `push-base.sh` on the base station; see `docs/setup.md`.
 
 ## Fixes / Modifications
 - Use stored clock on GPS hat at startup
