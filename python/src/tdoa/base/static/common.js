@@ -1,4 +1,5 @@
-// Shared by the overview (index.html) and a drifter's page (unit.html).
+// Shared by the overview (index.html), a drifter's page (unit.html), the system configuration (config.html)
+// and the map (map.html).
 
 const STATE_TEXT = { ok: "Connected", warn: "Connected: check", down: "No link" };
 
@@ -23,6 +24,12 @@ function duration(s) {
 
 function distance(m) {
   return m < 1000 ? `${m} m` : `${(m / 1000).toFixed(m < 10000 ? 2 : 1)} km`;
+}
+
+// a drifter's hydrophone gain setting (0-104, ADC_GAIN) in dB
+function gainDb(g) {
+  const db = g / 2 - 12;
+  return `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`;
 }
 
 function compass(deg) {

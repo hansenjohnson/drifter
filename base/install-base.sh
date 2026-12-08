@@ -10,7 +10,7 @@
 #   copies its public half back to the laptop, and push.sh installs it on each drifter
 # - the hotspot (NetworkManager profile drifterbase-hotspot: network "drifterbase", a generated
 #   password, 10.42.0.1), used by wifi-fallback.sh when no saved network is in range; its password is
-#   printed below and shown on the web app's settings page (http://drifterbase.local/settings)
+#   printed below and shown on the web app's System configuration page (http://drifterbase.local/config)
 # - drifterbase-wfb-rx.service (wfb_rx per radio port), drifterbase-web.service (tdoa-base: the web
 #   app on port 80, which also receives and records the stream) and drifterbase-wifi.service
 #   (wifi-fallback.sh), all enabled and restarted so they run the new code. drifterbase-web replaces

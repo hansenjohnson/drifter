@@ -215,6 +215,9 @@ def test_pages_and_status_api(hub):
         assert "Drifter base station" in client.get("/").text
         assert client.get("/unit/2").status_code == 200 and client.get("/unit/9").status_code == 404
         assert client.get("/static/common.js").status_code == 200
+        assert "System configuration" in client.get("/config").text
+        r = client.get("/settings", follow_redirects=False)
+        assert r.status_code in (302, 307) and r.headers["location"] == "/config"
         units = client.get("/api/units").json()["units"]
         assert [u["unit"] for u in units] == ["2", "3"] and all(u["state"] == "down" for u in units)
         hub.reachable["2"] = (True, time.time())
@@ -468,7 +471,7 @@ def test_wifi_api(hub, monkeypatch):
     sync = W.WifiSync(hub, *fake_wifi(base, {"2": d2}))
     hub.reachable["2"] = (True, time.time())
     with TestClient(A.create_app(hub, background=False, wifi_sync=sync)) as client:
-        assert "Saved networks" in client.get("/settings").text
+        assert "Saved networks" in client.get("/config").text
         w = client.get("/api/wifi").json()
         assert all("psk" not in n for n in w["networks"]) and w["hotspot"]["psk"] == "abcd-efgh-jkmn"
         assert w["drifters"]["2"]["state"] == "pending" and w["drifters"]["3"]["state"] == "pending"

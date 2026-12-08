@@ -40,28 +40,9 @@
       </section>
 
       <section class="panel">
-        <h2>Settings</h2>
-        <div id="settingsnote" class="note dim">Reading the drifter's settings…</div>
+        <h2>Test calls</h2>
+        <div id="settingsnote" class="note dim">Reading the drifter's test calls…</div>
         <form id="settings" hidden>
-          <div class="row">
-            <label for="power">Radio power</label>
-            <input type="number" id="power" min="1" max="63" step="1">
-            <span class="dim">1–63 (driver index; keep within legal limits)</span>
-          </div>
-          <div class="row">
-            <label for="profile">Link profile</label>
-            <select id="profile">
-              <option value="robust">robust (rides out ~2 s dropouts, ~2–4 s delay)</option>
-              <option value="balanced">balanced (~1 s dropouts)</option>
-              <option value="fast">fast (low delay, fragile)</option>
-              <option value="custom" disabled>custom</option>
-            </select>
-          </div>
-          <div class="row">
-            <label for="gain">Hydrophone gain</label>
-            <input type="number" id="gain" min="0" max="104" step="1">
-            <span class="dim" id="gaindb"></span>
-          </div>
           <div class="row">
             <label for="tckind">Test calls</label>
             <select id="tckind">
@@ -80,10 +61,10 @@
             <button class="primary" type="submit" id="apply">Apply changes</button>
             <button type="button" id="reload">Reload</button>
           </div>
-          <p class="note">Gain changes restart recording (a new deployment folder), so every file records its own gain.
-            Test calls are mixed into the live stream only, never into the recordings.</p>
+          <p class="note">Test calls are mixed into the live stream only, never into the recordings.</p>
         </form>
         <div class="msg" id="setmsg"></div>
+        <p class="note">Radio power, link profile and hydrophone gain: <a href="/config">System configuration</a>.</p>
       </section>
 
       <section class="panel">
@@ -123,43 +104,33 @@ async function refresh() {
     reachable = ok;
     document.querySelectorAll("[data-action], #apply").forEach(b => { b.disabled = ok === false; });
     if (ok && !current) loadSettings();
-    if (ok === false && !current) $("settingsnote").textContent = "Not reachable over Wi-Fi: settings and restarts are unavailable.";
+    if (ok === false && !current) $("settingsnote").textContent = "Not reachable over Wi-Fi: test calls and restarts are unavailable.";
   }
 }
 
-// --- settings -----------------------------------------------------------------------
-function gainText() {
-  const g = Number($("gain").value);
-  $("gaindb").textContent = Number.isFinite(g) ? `${g / 2 - 12 >= 0 ? "+" : ""}${(g / 2 - 12).toFixed(1)} dB` : "";
-}
+// --- test calls ---------------------------------------------------------------------
 function tcVisible() { $("tcopts").style.visibility = $("tckind").value === "off" ? "hidden" : "visible"; }
 
 async function loadSettings() {
   $("settingsnote").hidden = false;
-  $("settingsnote").textContent = "Reading the drifter's settings…";
+  $("settingsnote").textContent = "Reading the drifter's test calls…";
   try {
     const s = await api(`/api/units/${encodeURIComponent(unit)}/settings`);
     current = s;
-    $("power").value = s.power;
-    $("profile").value = s.profile;
-    $("gain").value = s.gain ?? "";
     const tc = s.testcall;
     $("tckind").value = tc && tc.kind !== "?" ? tc.kind : "off";
     $("tcevery").value = tc && tc.every ? Math.round(tc.every) : 10;
     $("tclevel").value = tc && tc.level != null ? Math.round(tc.level) : -20;
-    gainText(); tcVisible();
+    tcVisible();
     $("settings").hidden = false;
     $("settingsnote").hidden = true;
   } catch (e) {
-    $("settingsnote").textContent = `Could not read the settings: ${e.message}`;
+    $("settingsnote").textContent = `Could not read the test calls: ${e.message}`;
   }
 }
 
 function changes() {
   const c = {};
-  if (Number($("power").value) !== Number(current.power)) c.power = Number($("power").value);
-  if ($("profile").value !== current.profile && $("profile").value !== "custom") c.profile = $("profile").value;
-  if ($("gain").value !== "" && Number($("gain").value) !== current.gain) c.gain = Number($("gain").value);
   const tc = current.testcall, kind = $("tckind").value;
   const every = Number($("tcevery").value), level = Number($("tclevel").value);
   if (kind === "off") { if (tc) c.testcall = "off"; }
@@ -170,14 +141,12 @@ function changes() {
   return c;
 }
 
-$("gain").addEventListener("input", gainText);
 $("tckind").addEventListener("change", tcVisible);
 $("reload").addEventListener("click", loadSettings);
 $("settings").addEventListener("submit", async (ev) => {
   ev.preventDefault();
   const c = changes(), msg = $("setmsg");
   if (!Object.keys(c).length) { msg.className = "msg"; msg.textContent = "Nothing changed."; return; }
-  if (c.gain !== undefined && !confirm("Changing the gain restarts recording. Go ahead?")) return;
   $("apply").disabled = true;
   msg.className = "msg"; msg.textContent = "Applying…";
   try {

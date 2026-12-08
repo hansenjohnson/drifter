@@ -5,8 +5,10 @@
 Receives and records every buoy (replacing tdoa-stream-rx there; plus metrics.csv, a row per buoy per
 second as the field test GUI records: see hub.py) and serves, at http://drifterbase.local/:
   /            every buoy's connection status at a glance, and the radio channel
-  /unit/<U>    one buoy: details, live audio, settings and restarts
-  /settings    the base station's Wi-Fi networks (synced to every buoy) and its hotspot
+  /unit/<U>    one buoy: details, live audio, test calls and restarts
+  /config      system configuration: the radio channel (every buoy and the base station), each buoy's
+               radio power, link profile and hydrophone gain, the base station's Wi-Fi networks (synced
+               to every buoy) and its hotspot (/settings redirects here)
   /map         the base station and the buoys on a map (offline: the base map from map-setup.sh)
 JSON under /api/, live audio as int16 PCM on the websocket /ws/audio/<U>.
 """
@@ -26,7 +28,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
 from ..common import status as S
@@ -150,9 +152,13 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
         known(unit)
         return FileResponse(STATIC / "unit.html")
 
+    @app.get("/config", include_in_schema=False)
+    async def config_page():
+        return FileResponse(STATIC / "config.html")
+
     @app.get("/settings", include_in_schema=False)
-    async def settings_page():
-        return FileResponse(STATIC / "settings.html")
+    async def settings_page():  # its old name
+        return RedirectResponse("/config")
 
     # --- Map -----------------------------------------------------------------------------
 

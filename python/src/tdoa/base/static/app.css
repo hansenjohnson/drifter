@@ -156,6 +156,16 @@ section.panel h3 { font-size: 15px; margin: 16px 0 4px; }
 table.nets { width: 100%; border-collapse: collapse; }
 table.nets td { padding: 8px 6px; border-top: 1px solid var(--line); vertical-align: middle; }
 table.nets td:last-child { text-align: right; }
+.tablewrap { overflow-x: auto; }
+table.cfg { width: 100%; border-collapse: collapse; }
+table.cfg th { text-align: left; color: var(--muted); font-size: 14px; font-weight: 600; padding: 4px 6px; }
+table.cfg td { padding: 6px; border-top: 1px solid var(--line); vertical-align: middle; white-space: nowrap; }
+table.cfg td:first-child { font-weight: 600; }
+table.cfg tr.all td { background: var(--bg); }
+table.cfg tr.off td { color: var(--muted); }
+table.cfg td.changed { background: var(--warn-bg); }
+table.cfg input[type=number] { min-width: 0; width: 80px; }
+table.cfg select { min-width: 0; }
 code { font-size: 15px; background: var(--bg); padding: 2px 6px; border-radius: 5px; user-select: all; }
 header nav { margin-left: auto; font-size: 15px; }
 

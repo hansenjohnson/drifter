@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>System configuration</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/common.js"></script>
+</head>
+<body>
+<header>
+  <a class="back" href="/">← All drifters</a>
+  <h1>System configuration</h1>
+</header>
+<main>
+  <section class="panel msg err" id="banner" hidden></section>
+
+  <section class="panel">
+    <h2>Radio channel</h2>
+    <div class="row">
+      <label for="channel">All drifters and the base station</label>
+      <select id="channel"></select>
+      <button class="primary" id="setch" disabled>Change channel</button>
+    </div>
+    <p class="note">Every drifter must be reachable over Wi-Fi: each is moved first, then the base station.
+      One left behind would be cut off, since the radio link only goes from the drifters to the base station.</p>
+    <div class="msg" id="chmsg"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Drifter settings</h2>
+    <div class="tablewrap">
+      <table class="cfg">
+        <thead><tr><th>Drifter</th><th>Radio power</th><th>Link profile</th><th>Hydrophone gain</th></tr></thead>
+        <tbody>
+          <tr class="all">
+            <td>All drifters</td>
+            <td><input type="number" id="allpower" min="1" max="63" step="1" placeholder="-"></td>
+            <td><select id="allprofile"><option value="">-</option></select></td>
+            <td><input type="number" id="allgain" min="0" max="104" step="1" placeholder="-"> <span class="dim" id="allgaindb"></span></td>
+          </tr>
+        </tbody>
+        <tbody id="drows"></tbody>
+      </table>
+    </div>
+    <div class="row">
+      <button class="primary" id="dapply">Apply changes</button>
+      <button id="dreload">Reload</button>
+    </div>
+    <p class="note">A value in the "All drifters" row is copied to every drifter below; nothing changes until you apply.
+      Radio power is the driver's index, 1–63: keep it within legal limits. Gain 0–104 is −12 to +40 dB in half-dB steps.
+      A gain change restarts that drifter's recording (a new deployment folder), so every file records its own gain.
+      Test calls are set on each drifter's own page.</p>
+    <div class="msg" id="dmsg"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Wi-Fi now</h2>
+    <div id="now">…</div>
+    <div class="row" id="retryrow" hidden>
+      <button id="retry">Try saved networks now</button>
+      <span class="dim">Stops the hotspot for up to a minute, so you may need to reconnect.</span>
+    </div>
+    <div class="msg" id="nowmsg"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Saved networks</h2>
+    <p class="note" style="margin-top:0">The base station joins any of these that is in range. Every drifter gets the same list
+      (synced when it is reachable). If none is in range, the base station starts its own hotspot. The drifters never do.</p>
+    <table class="nets" id="nets"></table>
+    <form id="addform">
+      <h3>Add or update a network</h3>
+      <div class="row">
+        <label for="ssid">Network name</label>
+        <input type="text" id="ssid" list="inrange" autocomplete="off" autocapitalize="off" spellcheck="false" required maxlength="32">
+        <datalist id="inrange"></datalist>
+      </div>
+      <div class="row">
+        <label for="pw">Password</label>
+        <input type="password" id="pw" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="63">
+        <label class="inline"><input type="checkbox" id="showpw"> show</label>
+      </div>
+      <div class="row">
+        <button class="primary" type="submit" id="add">Save network</button>
+        <span class="dim">Leave the password empty for an open network.</span>
+      </div>
+    </form>
+    <div class="msg" id="netmsg"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Base station hotspot</h2>
+    <div id="hotspot">…</div>
+    <form id="hsform">
+      <div class="row">
+        <label for="hspw">New password</label>
+        <input type="text" id="hspw" autocomplete="off" autocapitalize="off" spellcheck="false" minlength="8" maxlength="63">
+        <button type="submit" id="hsset">Change password</button>
+      </div>
+    </form>
+    <p class="note">The drifters learn the hotspot too, as their last choice, so you can reach them on the water
+      when no other network is around.</p>
+    <div class="msg" id="hsmsg"></div>
+  </section>
+
+  <section class="panel">
+    <h2>Drifters' Wi-Fi networks</h2>
+    <div id="drifters">…</div>
+    <div class="row"><button id="syncnow">Sync now</button></div>
+    <div class="msg" id="syncmsg"></div>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const SYNC_TEXT = {
+  synced: ["good", "networks up to date"],
+  pending: ["warned", "waiting to sync"],
+  waiting: ["dim", "not reachable: syncs when it is back on Wi-Fi"],
+  error: ["bad", "sync failed"],
+};
+let last = null;
+
+// --- radio channel ----------------------------------------------------------------------
+const CHANNELS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 36, 40, 44, 48, 149, 153, 157, 161, 165];
+const chSel = $("channel");
+chSel.innerHTML = CHANNELS.map(c => `<option value="${c}">${c} (${c <= 14 ? 2407 + 5 * c : 5000 + 5 * c} MHz)</option>`).join("");
+let baseChannel = null;
+
+async function refreshBase() {
+  const b = await api("/api/base");
+  baseChannel = b.radio ? b.radio.ch : null;
+  $("setch").disabled = baseChannel == null;  // not before we know where we are
+  if (baseChannel != null && document.activeElement !== chSel && !chSel.dataset.touched) chSel.value = baseChannel;
+}
+
+chSel.addEventListener("change", () => { chSel.dataset.touched = "1"; });
+$("setch").addEventListener("click", async ev => {
+  const ch = chSel.value, msg = $("chmsg");
+  if (String(ch) === String(baseChannel)) { msg.className = "msg"; msg.textContent = `Already on channel ${ch}.`; return; }
+  if (!confirm(`Move every drifter and the base station to channel ${ch}?`)) return;
+  ev.target.disabled = true;
+  msg.className = "msg"; msg.textContent = "Changing channel…";
+  try {
+    const r = await api("/api/channel", { body: { channel: Number(ch) } });
+    msg.className = "msg ok"; msg.textContent = `Channel ${ch}: ${r.done.join(", ")}.`;
+    delete chSel.dataset.touched;
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  } finally {
+    refreshBase().catch(() => {});
+  }
+});
+
+// --- drifter settings -------------------------------------------------------------------
+const PROFILES = [
+  ["robust", "robust (rides out ~2 s dropouts, ~2–4 s delay)"],
+  ["balanced", "balanced (~1 s dropouts)"],
+  ["fast", "fast (low delay, fragile)"],
+];
+const profileOptions = PROFILES.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join("");
+$("allprofile").insertAdjacentHTML("beforeend", profileOptions);
+
+// unit -> {tr, ok (reachable over Wi-Fi: true/false/null), settings (as read), loading, error}
+const drifters = new Map();
+
+function rowMessage(d, text, cls = "dim") {
+  d.tr.classList.add("off");
+  d.tr.innerHTML = `<td>Drifter ${esc(d.unit)}</td><td colspan="3" class="${cls}">${esc(text)}</td>`;
+}
+
+function rowInputs(d) {
+  const s = d.settings;
+  d.tr.classList.remove("off");
+  d.tr.innerHTML = `
+    <td>Drifter ${esc(d.unit)}<span class="dim unreach"${d.ok === false ? "" : " hidden"}><br>not reachable</span></td>
+    <td><input type="number" class="power" min="1" max="63" step="1"></td>
+    <td><select class="profile">${profileOptions}<option value="custom" disabled>custom (FEC ${s.fec.join("/")})</option></select></td>
+    <td><input type="number" class="gain" min="0" max="104" step="1"> <span class="dim gaindb"></span></td>`;
+  const q = c => d.tr.querySelector(c);
+  q(".power").value = s.power;
+  q(".profile").value = s.profile;
+  q(".gain").value = s.gain ?? "";
+  d.tr.querySelectorAll("input, select").forEach(el => {
+    el.addEventListener("input", () => mark(d));
+    el.disabled = d.ok === false;
+  });
+  mark(d);
+}
+
+function rowValues(d) {
+  const q = c => d.tr.querySelector(c);
+  return { power: q(".power").value, profile: q(".profile").value, gain: q(".gain").value };
+}
+
+// what to send to change this drifter: same rules as its own page used to apply
+function rowChanges(d) {
+  if (!d.settings || d.ok === false) return {};
+  const s = d.settings, v = rowValues(d), c = {};
+  if (v.power !== "" && Number(v.power) !== Number(s.power)) c.power = Number(v.power);
+  if (v.profile !== s.profile && v.profile !== "custom") c.profile = v.profile;
+  if (v.gain !== "" && Number(v.gain) !== s.gain) c.gain = Number(v.gain);
+  return c;
+}
+
+function mark(d) {
+  if (!d.settings) return;
+  const c = rowChanges(d), q = cl => d.tr.querySelector(cl);
+  q(".power").parentElement.classList.toggle("changed", "power" in c);
+  q(".profile").parentElement.classList.toggle("changed", "profile" in c);
+  q(".gain").parentElement.classList.toggle("changed", "gain" in c);
+  const g = Number(q(".gain").value);
+  q(".gaindb").textContent = q(".gain").value !== "" && Number.isFinite(g) ? gainDb(g) : "";
+}
+
+async function loadRow(d) {
+  d.loading = true; d.error = null;
+  rowMessage(d, "reading settings…");
+  try {
+    d.settings = await api(`/api/units/${encodeURIComponent(d.unit)}/settings`);
+    rowInputs(d);
+  } catch (e) {
+    d.settings = null; d.error = e.message;
+    rowMessage(d, `could not read the settings: ${e.message}`, "bad");
+  } finally {
+    d.loading = false;
+  }
+}
+
+async function refreshDrifters() {
+  const units = (await api("/api/units")).units;
+  for (const u of units) {
+    let d = drifters.get(u.unit);
+    if (!d) {
+      if (!drifters.size) $("drows").innerHTML = "";  // drop the "no drifters" line
+      d = { unit: u.unit, tr: document.createElement("tr"), ok: undefined, settings: null, loading: false, error: null };
+      drifters.set(u.unit, d);
+      $("drows").appendChild(d.tr);
+    }
+    const ok = u.ssh ? u.ssh.ok : null;
+    if (ok === d.ok) continue;
+    d.ok = ok;
+    if (d.settings) {  // keep any edits: just enable or disable the row
+      d.tr.querySelectorAll("input, select").forEach(el => { el.disabled = ok === false; });
+      d.tr.querySelector(".unreach").hidden = ok !== false;
+    } else if (ok && !d.loading && !d.error) {
+      loadRow(d);
+    } else if (!d.loading && !d.error) {
+      rowMessage(d, ok === false ? "not reachable over Wi-Fi: settings unavailable" : "checking…");
+    }
+  }
+  if (!units.length) $("drows").innerHTML = `<tr class="off"><td colspan="4" class="dim">No drifters configured or heard yet.</td></tr>`;
+}
+
+// the "All drifters" row copies its value into every drifter's row
+for (const [id, cls] of [["allpower", ".power"], ["allprofile", ".profile"], ["allgain", ".gain"]]) {
+  $(id).addEventListener("input", () => {
+    const v = $(id).value;
+    if (id === "allgain") $("allgaindb").textContent = v !== "" ? gainDb(Number(v)) : "";
+    if (v === "") return;
+    for (const d of drifters.values()) {
+      const el = d.settings && d.ok !== false ? d.tr.querySelector(cls) : null;
+      if (el) { el.value = v; mark(d); }
+    }
+  });
+}
+
+function clearAll() {
+  $("allpower").value = ""; $("allprofile").value = ""; $("allgain").value = ""; $("allgaindb").textContent = "";
+}
+
+$("dreload").addEventListener("click", () => {
+  clearAll();
+  $("dmsg").textContent = "";
+  for (const d of drifters.values()) if (d.ok) loadRow(d);
+});
+
+$("dapply").addEventListener("click", async ev => {
+  const msg = $("dmsg");
+  const todo = [...drifters.values()].map(d => [d, rowChanges(d)]).filter(([, c]) => Object.keys(c).length);
+  if (!todo.length) { msg.className = "msg"; msg.textContent = "Nothing changed."; return; }
+  const gains = todo.filter(([, c]) => c.gain !== undefined).map(([d]) => d.unit);
+  if (gains.length && !confirm(`Changing the gain restarts recording on drifter ${gains.join(", ")}. Go ahead?`)) return;
+  ev.target.disabled = true;
+  msg.className = "msg"; msg.textContent = "Applying…";
+  const results = await Promise.allSettled(todo.map(([d, c]) =>
+    api(`/api/units/${encodeURIComponent(d.unit)}/settings`, { body: c })));
+  const lines = results.map((r, i) => `Drifter ${todo[i][0].unit}: ` +
+    (r.status === "fulfilled" ? r.value.done.join("; ") + "." : r.reason.message));
+  msg.className = results.every(r => r.status === "fulfilled") ? "msg ok" : "msg err";
+  msg.textContent = lines.join("\n");
+  ev.target.disabled = false;
+  clearAll();
+  for (const [d] of todo) loadRow(d);
+});
+
+// --- Wi-Fi ------------------------------------------------------------------------------
+function security(n) {
+  if (!n.managed) return "enterprise (not managed here)";
+  return n.key_mgmt === "" ? "open" : n.key_mgmt === "sae" ? "WPA3" : "WPA2";
+}
+
+async function refreshWifi() {
+  const w = await api("/api/wifi");
+  last = w;
+  const d = w.device, hs = w.hotspot;
+  const onHotspot = hs && hs.active;
+  const ips = d.ip ? d.ip.join(", ") : null;
+  $("now").innerHTML = kv([
+    ["Network", onHotspot ? `<span class="warned">own hotspot <b>${esc(hs.ssid)}</b></span>` :
+      d.connection && d.state === "connected" ? `<span class="good">${esc(w.networks.find(n => n.active)?.ssid || d.connection)}</span>` :
+        `<span class="bad">${esc(d.state || "not connected")}</span>`],
+    ["Address", ips ? `${esc(ips)} <span class="dim">(http://${esc(d.ip[0])}/ if drifterbase.local does not open)</span>` : "-"],
+    ...(onHotspot ? [["Connected", `${w.clients} device${w.clients === 1 ? "" : "s"}`]] : []),
+  ]);
+  $("retryrow").hidden = !onHotspot;
+
+  const inRange = new Map(w.in_range.map(n => [n.ssid, n]));
+  $("inrange").innerHTML = w.in_range.map(n => `<option value="${esc(n.ssid)}">`).join("");
+  const rows = w.networks.map(n => {
+    const r = inRange.get(n.ssid);
+    return `<tr>
+      <td><b>${esc(n.ssid)}</b>${n.active ? ` <span class="badge ok">connected</span>` : ""}</td>
+      <td class="dim">${esc(security(n))}</td>
+      <td>${r ? `in range (${r.signal}%)` : `<span class="dim">${onHotspot ? "-" : "not in range"}</span>`}</td>
+      <td>${n.managed ? `<button class="danger" data-ssid="${esc(n.ssid)}" data-active="${n.active ? 1 : ""}">Remove</button>` : ""}</td>
+    </tr>`;
+  });
+  $("nets").innerHTML = rows.join("") || `<tr><td class="bad">No saved networks: the base station will use its hotspot.</td></tr>`;
+  $("nets").querySelectorAll("button[data-ssid]").forEach(b => b.addEventListener("click", () => removeNet(b)));
+
+  $("hotspot").innerHTML = hs ? kv([
+    ["Name", `<b>${esc(hs.ssid)}</b>`],
+    ["Password", `<code>${esc(hs.psk || "-")}</code>`],
+    ["State", hs.active ? `<span class="warned">on</span> (no saved network in range)` : `<span class="dim">off (on a saved network)</span>`],
+    ["Address", "http://10.42.0.1/ while it is on"],
+  ]) : `<span class="bad">No hotspot set up: run push-base.sh.</span>`;
+
+  $("drifters").innerHTML = kv(Object.entries(w.drifters).map(([u, s]) => {
+    const [cls, txt] = SYNC_TEXT[s.state];
+    let extra = "";
+    if (s.state === "error") extra = `<br><span class="dim">${esc(s.error)}</span>`;
+    else if (s.state === "synced" && s.changed && s.changed.length) extra = `<br><span class="dim">last sync ${ago(Date.now() / 1000 - s.t)}: ${esc(s.changed.join(", "))}</span>`;
+    return [`Drifter ${u}`, `<span class="${cls}">${txt}</span>${extra}`];
+  }));
+}
+
+async function removeNet(b) {
+  const ssid = b.dataset.ssid, msg = $("netmsg");
+  const warn = b.dataset.active ? `\n\nThe base station is connected to ${ssid} right now: it will drop off it and move to another saved network or its hotspot, and this page may stop answering.` : "";
+  if (!confirm(`Forget ${ssid} on the base station and every drifter?${warn}`)) return;
+  b.disabled = true;
+  try {
+    const r = await api(`/api/wifi/networks/${encodeURIComponent(ssid)}`, { method: "DELETE" });
+    msg.className = "msg ok"; msg.textContent = r.done.join("; ") + ".";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  }
+  refreshWifi().catch(() => {});
+}
+
+$("showpw").addEventListener("change", () => { $("pw").type = $("showpw").checked ? "text" : "password"; });
+$("addform").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const ssid = $("ssid").value.trim(), pw = $("pw").value, msg = $("netmsg");
+  if (pw && pw.length < 8) { msg.className = "msg err"; msg.textContent = "A Wi-Fi password has at least 8 characters."; return; }
+  if (!pw && !confirm(`Save ${ssid} as an open network (no password)?`)) return;
+  $("add").disabled = true;
+  msg.className = "msg"; msg.textContent = "Saving…";
+  try {
+    const r = await api("/api/wifi/networks", { body: { ssid, password: pw } });
+    msg.className = "msg ok"; msg.textContent = r.done.join("; ") + ". Syncing to the drifters…";
+    $("ssid").value = ""; $("pw").value = "";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  } finally {
+    $("add").disabled = false;
+    refreshWifi().catch(() => {});
+  }
+});
+
+$("hsform").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const pw = $("hspw").value, msg = $("hsmsg");
+  const warn = last && last.hotspot && last.hotspot.active ? "\n\nThe hotspot is on: everyone connected to it (maybe you) is dropped and must rejoin with the new password." : "";
+  if (!confirm(`Change the hotspot password to ${pw}?${warn}`)) return;
+  try {
+    const r = await api("/api/wifi/hotspot", { body: { password: pw } });
+    msg.className = "msg ok"; msg.textContent = r.done.join("; ") + ". Syncing to the drifters…";
+    $("hspw").value = "";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  }
+  refreshWifi().catch(() => {});
+});
+
+$("retry").addEventListener("click", async () => {
+  if (!confirm("Stop the hotspot and look for saved networks? If none is found, the hotspot comes back within about a minute.")) return;
+  try {
+    const r = await api("/api/wifi/retry", { body: {} });
+    $("nowmsg").className = "msg ok"; $("nowmsg").textContent = r.done.join("; ") + ".";
+  } catch (e) {
+    $("nowmsg").className = "msg err"; $("nowmsg").textContent = e.message;
+  }
+});
+
+$("syncnow").addEventListener("click", async ev => {
+  const msg = $("syncmsg");
+  ev.target.disabled = true;
+  msg.className = "msg"; msg.textContent = "Syncing…";
+  try {
+    const r = await api("/api/wifi/sync", { body: {} });
+    const parts = Object.entries(r.done).map(([u, d]) => `drifter ${u}: ${d.join(", ")}`);
+    msg.className = "msg ok"; msg.textContent = parts.join("\n") || "No drifter is reachable right now.";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+  } finally {
+    ev.target.disabled = false;
+    refreshWifi().catch(() => {});
+  }
+});
+
+// a Wi-Fi error (NetworkManager not answering) belongs in its panel, not the page's banner
+poll(async () => {
+  try { await refreshWifi(); } catch (e) { $("now").innerHTML = `<span class="bad">${esc(e.message)}</span>`; throw e; }
+}, 5000);
+poll(refreshDrifters, 5000, $("banner"));
+poll(refreshBase, 10000);
+</script>
+</body>
+</html>
