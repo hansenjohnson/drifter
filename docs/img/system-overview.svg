@@ -1,0 +1,75 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 530" width="840" height="530" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title>Drifter system overview: up to four drifters broadcast to the base station on the boat; a phone or laptop on the boat connects to the base station</title>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#1f5f8b"/>
+    </marker>
+    <marker id="arrow-grey" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#555"/>
+    </marker>
+    <g id="buoy">
+      <!-- spar buoy: mast, float, waterline -->
+      <line x1="0" y1="-26" x2="0" y2="4" stroke="#333" stroke-width="2.5"/>
+      <circle cx="0" cy="-26" r="3" fill="#333"/>
+      <ellipse cx="0" cy="4" rx="17" ry="9" fill="#f2a33a" stroke="#8a5a12" stroke-width="2"/>
+      <path d="M-26,14 q6.5,-5 13,0 t13,0 t13,0 t13,0" fill="none" stroke="#7fb6d6" stroke-width="2"/>
+    </g>
+  </defs>
+
+  <!-- sea -->
+  <rect x="0" y="0" width="840" height="530" rx="14" fill="#e8f4fb"/>
+
+  <!-- boat -->
+  <path d="M212,176 L560,176 Q645,196 678,265 Q645,334 560,354 L212,354 Q192,354 192,334 L192,196 Q192,176 212,176 Z"
+        fill="#f6f1e7" stroke="#6b5a44" stroke-width="3"/>
+  <text x="210" y="200" font-size="15" font-weight="600" fill="#6b5a44">Boat</text>
+
+  <!-- phone or laptop -->
+  <rect x="212" y="222" width="132" height="86" rx="8" fill="#fff" stroke="#555" stroke-width="2"/>
+  <text x="278" y="244" font-size="14" font-weight="600" text-anchor="middle" fill="#222">Phone or laptop</text>
+  <text x="278" y="263" font-size="12" text-anchor="middle" fill="#444">configure buoys</text>
+  <text x="278" y="279" font-size="12" text-anchor="middle" fill="#444">listen to live audio</text>
+  <text x="278" y="295" font-size="12" text-anchor="middle" fill="#444">localize sounds</text>
+
+  <!-- phone <-> base station over Wi-Fi -->
+  <line x1="347" y1="265" x2="396" y2="265" stroke="#555" stroke-width="2.5" marker-start="url(#arrow-grey)" marker-end="url(#arrow-grey)"/>
+  <text x="371" y="255" font-size="12" text-anchor="middle" fill="#444">Wi-Fi</text>
+
+  <!-- base station -->
+  <rect x="400" y="222" width="160" height="86" rx="8" fill="#fff" stroke="#1f5f8b" stroke-width="2.5"/>
+  <line x1="545" y1="222" x2="545" y2="200" stroke="#1f5f8b" stroke-width="2.5"/>
+  <circle cx="545" cy="198" r="3.5" fill="#1f5f8b"/>
+  <text x="480" y="250" font-size="15" font-weight="600" text-anchor="middle" fill="#1f5f8b">Base station</text>
+  <text x="480" y="270" font-size="12" text-anchor="middle" fill="#444">receives and records</text>
+  <text x="480" y="287" font-size="12" text-anchor="middle" fill="#444">the drifters; web app</text>
+
+  <!-- radio links: drifter -> base station -->
+  <g stroke="#1f5f8b" stroke-width="2.5" fill="none">
+    <line x1="132" y1="98" x2="396" y2="226" marker-end="url(#arrow)"/>
+    <line x1="708" y1="98" x2="564" y2="226" marker-end="url(#arrow)"/>
+    <line x1="708" y1="432" x2="564" y2="304" marker-end="url(#arrow)"/>
+    <line x1="132" y1="432" x2="396" y2="304" marker-end="url(#arrow)" stroke-dasharray="8 6"/>
+  </g>
+
+  <!-- drifters -->
+  <use href="#buoy" x="110" y="80"/>
+  <use href="#buoy" x="730" y="80"/>
+  <use href="#buoy" x="730" y="450"/>
+  <use href="#buoy" x="110" y="450"/>
+  <g font-size="14" font-weight="600" fill="#222" text-anchor="middle">
+    <text x="110" y="40">Drifter 1</text>
+    <text x="730" y="40">Drifter 2</text>
+    <text x="730" y="498">Drifter 3</text>
+    <text x="110" y="498">Drifter 4</text>
+  </g>
+
+  <!-- link labels, along each line -->
+  <g font-size="12" fill="#1f5f8b" text-anchor="middle" stroke="#e8f4fb" stroke-width="4" paint-order="stroke" stroke-linejoin="round">
+    <text transform="translate(242,141) rotate(25.9)">Wi-Fi broadcast</text>
+    <text transform="translate(644,142) rotate(-41.6)">Wi-Fi broadcast</text>
+    <text transform="translate(656,374) rotate(41.6)">Wi-Fi broadcast</text>
+    <text transform="translate(234,373) rotate(-25.9)">Wi-Fi broadcast</text>
+  </g>
+
+  <text x="420" y="518" font-size="12" text-anchor="middle" fill="#555">1–4 drifters, each on its own radio port (dashed: optional)</text>
+</svg>
