@@ -6,45 +6,85 @@
 <title>Drifter base station</title>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/common.js"></script>
+<script src="/static/devicemap.js"></script>
 </head>
 <body>
 <header>
   <h1>Drifter base station</h1>
-  <span class="sub" id="base">…</span>
   <nav><a href="/map">Map</a> · <a href="/config">System configuration</a></nav>
 </header>
 <main>
   <section class="panel msg err" id="banner" hidden></section>
-  <div class="cards" id="cards"></div>
+  <section class="minimap" aria-label="Map of the base station and drifters">
+    <div class="minimap-map" id="minimap"></div>
+    <div class="minimap-msg dim" id="minimsg" hidden></div>
+    <a class="minimap-link" href="/map" aria-label="Open the map"><span class="chip">Open map ›</span></a>
+  </section>
+  <a class="button primary big" href="/listen">Real-time listening</a>
+  <h2 class="section">System status</h2>
+  <section class="panel">
+    <h2>Base station</h2>
+    <div id="base"><span class="dim">…</span></div>
+  </section>
+  <div class="cards compact" id="cards"></div>
 </main>
 <script>
+const $ = id => document.getElementById(id);
+let units = null, base = null;
+
+// --- the mini-map: no panning or zooming; it keeps every device in view, and a click opens the map page
+
+let dm = null, fittedTo = null;
+
+function updateMap() {
+  if (!dm) return;
+  const features = deviceFeatures(base, units);
+  showDevices(dm, features);
+  const key = JSON.stringify(features.map(f => f.geometry.coordinates.map(x => x.toFixed(4))));
+  if (key === fittedTo || !units || !base) return;  // refit only when someone has moved
+  fittedTo = key;
+  if (!fitDevices(dm.map, features, { animate: false, padding: 40 }) && dm.area) dm.map.fitBounds(areaBounds(dm.area), { animate: false });
+}
+
+function miniMsg(text) { $("minimsg").textContent = text; $("minimsg").hidden = false; }
+
+async function startMiniMap() {
+  const m = await api("/api/map");
+  if (!m.assets) { miniMsg("No offline map on the base station yet (see the map page)."); return; }
+  dm = await createDeviceMap("minimap", m, { interactive: false });
+  if (!dm.basemaps.some(b => b.available)) miniMsg("The offline map tiles are missing: see the map page.");
+  updateMap();
+}
+
+// --- system status ---------------------------------------------------------------------------------
+
+// the problems the card's badge and rows don't already show (no audio, loss, power, heat)
+function otherProblems(u) {
+  const shown = ["no radio link", "no GPS fix", u.storage && u.storage.text];
+  return { ...u, problems: u.problems.filter(p => !shown.includes(p)) };
+}
+
 async function refreshUnits() {
-  const d = await api("/api/units");
-  document.getElementById("cards").innerHTML = d.units.map(u => `
+  units = (await api("/api/units")).units;
+  $("cards").innerHTML = units.map(u => `
     <a class="card ${u.state}" href="/unit/${encodeURIComponent(u.unit)}">
       <h2>Drifter ${esc(u.unit)} ${headerLine(u)}</h2>
       <div class="heard">${u.heard_age == null ? "Never heard" : "Last heard " + ago(u.heard_age)}</div>
-      ${problemsList(u)}
-      ${kv(unitRows(u, false))}
+      ${problemsList(otherProblems(u))}
+      ${kv(briefRows(u))}
     </a>`).join("") || `<p class="dim">No drifters configured or heard yet.</p>`;
+  updateMap();
 }
 
 async function refreshBase() {
-  const b = await api("/api/base");
-  const r = b.radio;
-  document.getElementById("base").textContent = [
-    b.host,
-    b.ips && b.ips.length ? b.ips.join(", ") : null,
-    r ? `listening on channel ${r.ch}` : "no radio adapter",
-    baseGpsText(b),
-    b.disk_gb != null ? `${b.disk_gb} GB free` : null,
-    b.pi && b.pi.temp != null ? `${b.pi.temp.toFixed(0)} °C` : null,
-  ].filter(Boolean).join(" · ");
+  base = await api("/api/base");
+  $("base").innerHTML = kv(baseRows(base));
+  updateMap();
 }
 
-const banner = document.getElementById("banner");
-poll(refreshUnits, 2000, banner);
-poll(refreshBase, 10000);
+startMiniMap().catch(e => miniMsg(`The map could not start: ${e.message}`));
+poll(refreshUnits, 2000, $("banner"));
+poll(refreshBase, 5000);
 </script>
 </body>
 </html>

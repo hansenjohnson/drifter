@@ -1,6 +1,6 @@
 """tdoa-base: the base station's web app (runs on the base station Pi as drifterbase-web.service).
 
-    tdoa-base --units 2,3 --out ~/data/stream --wfb-logs ~/.cache/drifter/wfb --port 80
+    tdoa-base --units 1,2,3,4 --out ~/data/stream --wfb-logs ~/.cache/drifter/wfb --port 80
 
 Receives and records every buoy (replacing tdoa-stream-rx there; plus metrics.csv, a row per buoy per
 second as the field test GUI records: see hub.py) and serves, at http://drifterbase.local/:
@@ -167,6 +167,10 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
     @app.get("/settings", include_in_schema=False)
     async def settings_page():  # its old name
         return RedirectResponse("/config")
+
+    @app.get("/listen", include_in_schema=False)
+    async def listen_page():
+        return FileResponse(STATIC / "listen.html")
 
     # --- Map -----------------------------------------------------------------------------
 
@@ -335,7 +339,7 @@ def main(argv: list[str] | None = None) -> int:
 
     ap = argparse.ArgumentParser(prog="tdoa-base", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--units", default=os.environ.get("BASE_UNITS", "2,3"),
+    ap.add_argument("--units", default=os.environ.get("BASE_UNITS", "1,2,3,4"),
                     help="drifters to show even before they are heard (comma or space separated)")
     ap.add_argument("--out", default=os.environ.get("STREAM_OUT"), help="record everything here (as tdoa-stream-rx --out)")
     ap.add_argument("--wfb-logs", default=os.path.expanduser("~/.cache/drifter/wfb"),

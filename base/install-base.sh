@@ -61,8 +61,11 @@ if ! grep -q '^MAP_CENTER=' base.env; then
 fi
 if ! grep -q '^BASE_UNITS=' base.env; then
     printf '%s\n' "# Drifters the web app shows even before they are heard (others appear once heard):" \
-        'BASE_UNITS="2 3"' >> base.env
+        'BASE_UNITS="1 2 3 4"' >> base.env
     echo "  added BASE_UNITS to base.env"
+elif grep -qx 'BASE_UNITS="2 3"' base.env; then  # the old default, never changed: all four drifters now
+    sed -i 's/^BASE_UNITS="2 3"$/BASE_UNITS="1 2 3 4"/' base.env
+    echo "  BASE_UNITS in base.env: drifters 2 3 -> 1 2 3 4 (the new default)"
 fi
 . ./base.env
 mkdir -p "$STREAM_OUT"

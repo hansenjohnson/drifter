@@ -136,10 +136,40 @@ button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px s
 .meter > div.hot { background: var(--bad); }
 .big { font-size: 20px; font-weight: 600; }
 
+/* home page: the mini-map (a click anywhere opens the map page), the listening button, compact drifter cards */
+.minimap {
+  position: relative; height: 280px; margin-bottom: 16px; overflow: hidden;
+  background: var(--bg); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.minimap-map { position: absolute; inset: 0; }
+.minimap-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; text-align: center; padding: 16px; font-size: 14px; }
+.minimap-link { position: absolute; inset: 0; z-index: 2; border-radius: var(--radius); }
+.minimap-link:hover { box-shadow: inset 0 0 0 2px var(--accent); }
+.minimap-link:focus-visible { outline: 3px solid var(--accent); outline-offset: -3px; }
+.minimap .chip {
+  position: absolute; top: 10px; right: 10px; padding: 4px 12px; border-radius: 999px;
+  background: var(--panel); color: var(--accent); border: 1px solid var(--line);
+  font-size: 14px; font-weight: 600; box-shadow: 0 1px 4px rgba(0, 0, 0, .15);
+}
+a.button {
+  display: flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 8px 14px;
+  border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); text-decoration: none;
+}
+a.button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); font-weight: 600; }
+a.button.big { min-height: 56px; font-size: 18px; margin-bottom: 22px; }
+a.button:hover { filter: brightness(1.08); }
+a.button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+h2.section { font-size: 19px; margin: 0 0 10px; }
+.cards.compact { grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px; }
+.cards.compact .card { padding: 12px 14px; }
+.cards.compact .card h2 { font-size: 18px; }
+.cards.compact .card.down dl.kv dd, .cards.compact .card.down dl.kv dd * { color: var(--muted); }  /* last known, not current */
+
 @media (max-width: 480px) {
   main { padding: 12px; }
   .cards { grid-template-columns: 1fr; }
   .row label { min-width: 100%; }
+  .minimap { height: 220px; }
 }
 
 input[type=text], input[type=password] {

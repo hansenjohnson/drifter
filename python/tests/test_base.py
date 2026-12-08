@@ -212,7 +212,11 @@ def ssh_calls(monkeypatch):
 
 def test_pages_and_status_api(hub):
     with TestClient(A.create_app(hub, background=False)) as client:
-        assert "Drifter base station" in client.get("/").text
+        home = client.get("/").text
+        assert "Drifter base station" in home and "System status" in home
+        assert 'href="/map"' in home and 'href="/listen"' in home
+        assert "Real-time listening" in client.get("/listen").text
+        assert client.get("/static/devicemap.js").status_code == 200
         assert client.get("/unit/2").status_code == 200 and client.get("/unit/9").status_code == 404
         r = client.get("/static/common.js")
         assert r.status_code == 200 and r.headers["cache-control"] == "no-cache"  # never an old copy after an update

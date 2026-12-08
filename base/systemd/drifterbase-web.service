@@ -7,7 +7,7 @@ Wants=network-online.target
 User=drifterbase
 # BASE_UNITS (drifters shown before they are heard) and STREAM_OUT (where every unit's audio, timing,
 # stats.csv and status.jsonl are saved) come from base.env, which tdoa-base reads from its environment
-Environment=BASE_UNITS=2,3 STREAM_OUT=/home/drifterbase/data/stream
+Environment=BASE_UNITS=1,2,3,4 STREAM_OUT=/home/drifterbase/data/stream
 EnvironmentFile=-/home/drifterbase/drifter/base.env
 # http://drifterbase.local/ : port 80 without running as root
 AmbientCapabilities=CAP_NET_BIND_SERVICE

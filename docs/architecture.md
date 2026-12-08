@@ -66,9 +66,10 @@ Code lives in `base/`, `radio/` and `python/src/tdoa/{base,receive,common}`.
 
 - **Radio (`wfb_rx`):** one receiver per drifter. Each one repairs dropouts and passes the packets on locally.
 - **Web app (`tdoa-base`):** receives every drifter and records its audio, timing and status. It also writes `metrics.csv`, one row per drifter per second (link quality, audio, health and distance). It serves pages to any browser on the boat:
-  - an overview of all drifters,
+  - a home page: a mini-map, a button for real-time listening, and the status of the base station and every drifter,
   - one drifter's details, live audio, settings and restarts,
   - a map,
+  - real-time listening (a placeholder for now),
   - the base station's Wi-Fi settings.
 - **Control:** the radio is one-way, so settings changes go to the drifters over ordinary Wi-Fi and ssh. These cover recorder gain, radio channel, power and error correction, test calls, and restarts.
 - **Support:**

@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Real-time listening: drifter base station</title>
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/common.js"></script>
+</head>
+<body>
+<header>
+  <a class="back" href="/">← Home</a>
+  <h1>Real-time listening</h1>
+</header>
+<main>
+  <section class="panel msg err" id="banner" hidden></section>
+  <section class="panel">
+    <h2>Coming soon</h2>
+    <p>This page will be for listening to the drifters live. For now, open a drifter's page and use its
+      <b>Listen live</b> panel.</p>
+    <div class="row" id="units"><span class="dim">…</span></div>
+  </section>
+</main>
+<script>
+async function refreshUnits() {
+  const units = (await api("/api/units")).units;
+  document.getElementById("units").innerHTML = units.map(u =>
+    `<a href="/unit/${encodeURIComponent(u.unit)}">Drifter ${esc(u.unit)}</a> ${headerLine(u)}`).join(" &nbsp; ") ||
+    `<span class="dim">No drifters configured or heard yet.</span>`;
+}
+poll(refreshUnits, 5000, document.getElementById("banner"));
+</script>
+</body>
+</html>

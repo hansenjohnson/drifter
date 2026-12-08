@@ -6,10 +6,11 @@
 <title>Map: drifter base station</title>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/common.js"></script>
+<script src="/static/devicemap.js"></script>
 </head>
 <body class="mappage">
 <header>
-  <a class="back" href="/">← All drifters</a>
+  <a class="back" href="/">← Home</a>
   <h1>Map</h1>
   <span class="sub" id="base">…</span>
 </header>
@@ -24,93 +25,14 @@
   <div class="mapmsg err" id="banner" hidden></div>
 </div>
 <script>
-// The base maps come from the base station itself (map-setup.sh: a street map of Protomaps vector tiles
-// cut from OpenStreetMap, NOAA's nautical chart as raster tiles, the MapLibre library, fonts and icons),
-// so this page works with no internet. BASEMAPS (built in startMap) lists them; all are in the one
-// style and choosing one just shows its layers and hides the others, so the overlays stay as they are.
-//
-// Everything drawn over the base map is an OVERLAY: one GeoJSON source of point features, plus the
-// layers that draw them. Each feature's properties say what it is and what the pointer does:
-//   kind   "base", "drifter" (later: "localization", ...)
-//   name   shown next to it and in the tooltip
-//   tip    tooltip HTML on hover
-//   href   (optional) clicking it opens this page
-// Localizations will be one more overlay (with their own source, layers and properties), and clicking
-// one can open a details panel instead of a page: see onFeatureClick.
+// The map, its base maps and the devices on it are in devicemap.js (shared with the home page's mini-map).
+// This page adds the list beside it, the base map picker, zoom controls, tooltips and clicks: clicking a
+// feature with an href opens that page (localizations can open a details panel instead: onFeatureClick).
 
 const $ = id => document.getElementById(id);
-const dark = matchMedia("(prefers-color-scheme: dark)").matches;  // the page's theme
-let darkMap = dark;  // the map's: the chart only comes in daylight colours
-const BASEMAP_KEY = "drifter.map.basemap";
-let BASEMAPS = [];
-const css = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const COLORS = { ok: css("--ok"), warn: css("--warn"), down: css("--bad"), base: css("--accent") };
-const FONT = ["Noto Sans Medium"];
-const EMPTY = { type: "FeatureCollection", features: [] };
 
-// a dot with a letter or number in it, then the name under it; one set per kind, drifters drawn last
-// so they sit on top of the base station (they are what you click)
-function dotLayers(id, filter) {
-  return [
-    { id: `${id}-dot`, type: "circle", filter, paint: {
-        "circle-radius": ["match", ["get", "kind"], "base", 11, 13],
-        "circle-color": ["get", "color"],
-        "circle-opacity": ["case", ["get", "stale"], 0.45, 1],
-        "circle-stroke-width": 2.5,
-        "circle-stroke-color": "#ffffff" } },
-    { id: `${id}-short`, type: "symbol", filter, layout: {
-        "text-field": ["get", "short"], "text-font": FONT, "text-size": 13,
-        "text-allow-overlap": true, "text-ignore-placement": true },
-      paint: { "text-color": "#ffffff" } },
-  ];
-}
-
-const OVERLAYS = {
-  devices: {
-    layers: [
-      ...dotLayers("base", ["==", ["get", "kind"], "base"]),
-      ...dotLayers("drifters", ["==", ["get", "kind"], "drifter"]),
-      { id: "devices-name", type: "symbol", layout: {  // names: a drifter's wins when they collide
-          "text-field": ["get", "name"], "text-font": FONT, "text-size": 13, "symbol-sort-key": ["-", 1, ["get", "z"]],
-          "text-anchor": "top", "text-offset": [0, 1.25], "text-optional": true },
-        paint: { "text-color": "#14181d", "text-halo-color": "#ffffff", "text-halo-width": 1.6 } },
-    ],
-    interactive: ["base-dot", "drifters-dot", "drifters-short"],
-  },
-};
-
-let map = null, mapReady = false, fitted = false;
+let dm = null, map = null, fitted = false;
 let units = null, base = null;
-
-// --- the devices, as GeoJSON features -------------------------------------------------------
-
-function hasFix(g) { return g && g.mode >= 2 && g.lat != null && g.lon != null; }
-
-function deviceFeatures() {
-  const f = [];
-  if (base && hasFix(base.gps)) {
-    const g = base.gps;
-    f.push(point(g, { kind: "base", z: 0, name: "Base station", short: "B", color: COLORS.base, stale: false,
-      tip: `<b>Base station</b><br>${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}` }));
-  }
-  for (const u of units || []) {
-    if (!hasFix(u.gps)) continue;
-    const g = u.gps;
-    const heard = u.heard_age == null ? "never heard" : `heard ${ago(u.heard_age)}`;
-    f.push(point(g, { kind: "drifter", z: 1, unit: u.unit, name: `Drifter ${u.unit}`, short: u.unit,
-      color: COLORS[u.state] || COLORS.down, stale: u.state === "down",
-      href: `/unit/${encodeURIComponent(u.unit)}`,
-      tip: `<b>Drifter ${esc(u.unit)}</b> ${headerLine(u)}<br>${heard}` +
-        (u.state === "down" ? " <span class=\"dim\">(last known position)</span>" : "") +
-        (u.from_base ? `<br>${distance(u.from_base.m)} ${compass(u.from_base.bearing)} of the base station` : "") +
-        `<br><span class="dim">Click for its page</span>` }));
-  }
-  return f;
-}
-
-function point(g, props) {
-  return { type: "Feature", geometry: { type: "Point", coordinates: [g.lon, g.lat] }, properties: props };
-}
 
 // --- the list beside the map (also says who has no position) ---------------------------------
 
@@ -137,23 +59,13 @@ function renderList() {
 
 function update() {
   renderList();
-  if (!mapReady) return;
-  const features = deviceFeatures();
-  map.getSource("devices").setData({ type: "FeatureCollection", features });
+  if (!dm) return;
+  const features = deviceFeatures(base, units);
+  showDevices(dm, features);
   if (!fitted && features.length && units && base) {  // once both have answered: start on the devices
     fitted = true;
-    fitDevices(false);
+    fitDevices(map, features, { animate: false });
   }
-}
-
-function fitDevices(animate = true) {
-  const pts = deviceFeatures().map(f => f.geometry.coordinates);
-  if (!pts.length) return false;
-  if (pts.length === 1) { map.jumpTo({ center: pts[0], zoom: 13 }); return true; }
-  const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
-  pts.forEach(p => b.extend(p));
-  map.fitBounds(b, { padding: 70, maxZoom: 15, animate });
-  return true;
 }
 
 async function refreshUnits() { units = (await api("/api/units")).units; update(); }
@@ -188,48 +100,25 @@ function wireInteraction(overlay) {
   });
 }
 
-// --- the map -----------------------------------------------------------------------------------------
-
 // --- base maps ------------------------------------------------------------------------------------------
 
-function overlayTheme() {  // marker outlines and names to suit the base map under them
-  const [ink, paper] = darkMap ? ["#e8ecf0", "#0f1215"] : ["#14181d", "#ffffff"];
-  for (const id of ["base-dot", "drifters-dot"]) map.setPaintProperty(id, "circle-stroke-color", paper);
-  map.setPaintProperty("devices-name", "text-color", ink);
-  map.setPaintProperty("devices-name", "text-halo-color", paper);
-}
-
-function setBasemap(id) {
-  const chosen = BASEMAPS.find(b => b.id === id && b.available) || BASEMAPS.find(b => b.available);
-  if (!chosen) return;
-  for (const b of BASEMAPS) {
-    for (const l of b.layers) map.setLayoutProperty(l.id, "visibility", b === chosen ? "visible" : "none");
-  }
-  darkMap = dark && chosen.dark;
-  map.setPaintProperty("bg", "background-color", darkMap ? "#1b2027" : "#e9edf1");
-  overlayTheme();
-  localStorage.setItem(BASEMAP_KEY, chosen.id);
-  $("basemaps").querySelectorAll("input").forEach(i => { i.checked = i.value === chosen.id; });
+function chooseBasemap(id) {
+  const chosen = setBasemap(dm, id);
+  $("basemaps").querySelectorAll("input").forEach(i => { i.checked = chosen && i.value === chosen.id; });
 }
 
 function renderBasemaps() {
   const el = $("basemaps");
-  el.innerHTML = `<div class="dim">Base map</div>` + BASEMAPS.map(b => `
+  el.innerHTML = `<div class="dim">Base map</div>` + dm.basemaps.map(b => `
     <label class="${b.available ? "" : "dim"}"><input type="radio" name="basemap" value="${b.id}" ${b.available ? "" : "disabled"}>
       ${esc(b.label)}${b.note ? ` <span class="dim">${esc(b.note)}</span>` : ""}</label>`).join("");
-  el.querySelectorAll("input").forEach(i => i.addEventListener("change", () => setBasemap(i.value)));
+  el.querySelectorAll("input").forEach(i => i.addEventListener("change", () => chooseBasemap(i.value)));
   el.hidden = false;
 }
 
-function loadScript(src) {
-  return new Promise((ok, fail) => {
-    const s = document.createElement("script");
-    s.src = src; s.onload = ok; s.onerror = () => fail(new Error(`could not load ${src}`));
-    document.head.appendChild(s);
-  });
-}
-
 function showMsg(html) { $("msg").innerHTML = html; $("msg").hidden = false; }
+
+// --- the map -----------------------------------------------------------------------------------------
 
 async function startMap() {
   const m = await api("/api/map");
@@ -239,62 +128,21 @@ async function startMap() {
     $("fit").hidden = true;
     return;
   }
-  const A = "/map-data/assets/";
-  const link = document.createElement("link");
-  link.rel = "stylesheet"; link.href = A + m.assets.maplibre_css;
-  document.head.appendChild(link);
-  await loadScript(A + m.assets.maplibre_js);
-  await loadScript(A + m.assets.pmtiles_js);
-  await loadScript(A + m.assets.basemaps_js);
-
-  const origin = location.origin;
-  const flavor = dark ? "dark" : "light";
-  maplibregl.addProtocol("pmtiles", new pmtiles.Protocol().tile);
-  const style = { version: 8, glyphs: `${origin}${A}fonts/{fontstack}/{range}.pbf`, sources: {},
-    layers: [{ id: "bg", type: "background", paint: { "background-color": "#e9edf1" } }] };
-  BASEMAPS = [
-    { id: "street", label: "Street map", dark: true, available: !!m.tiles, note: m.tiles ? "" : "not downloaded",
-      layers: m.tiles ? basemaps.layers("protomaps", basemaps.namedFlavor(flavor), { lang: "en" }) : [] },
-    { id: "chart", label: "Nautical chart", dark: false, available: !!m.chart,
-      note: m.chart ? `NOAA${m.chart.date ? ", " + m.chart.date : ""}` : "not downloaded",
-      layers: m.chart ? [{ id: "chart", type: "raster", source: "chart" }] : [] },
-  ];
-  if (m.tiles) {
-    style.sprite = `${origin}${A}sprites/v4/${flavor}`;
-    style.sources.protomaps = { type: "vector", url: `pmtiles://${origin}${m.tiles}`,
-      attribution: '<a href="https://protomaps.com">Protomaps</a> © <a href="https://openstreetmap.org/copyright">OpenStreetMap</a>' };
-  }
-  if (m.chart) {
-    style.sources.chart = { type: "raster", url: `pmtiles://${origin}${m.chart.tiles}`, tileSize: 256,
-      attribution: '<a href="https://nauticalcharts.noaa.gov/">NOAA Office of Coast Survey</a>, not for navigation' };
-  }
-  for (const b of BASEMAPS) style.layers.push(...b.layers.map(l => ({ ...l, layout: { ...(l.layout || {}), visibility: "none" } })));
-  if (!BASEMAPS.some(b => b.available)) {
-    showMsg("The offline map tiles are missing (see map-setup.sh): devices are shown on a blank background.");
-  }
-
-  const area = m.area;
-  map = new maplibregl.Map({
-    container: "map", style, attributionControl: { compact: true },
-    ...(area ? { bounds: [[area.bbox[0], area.bbox[1]], [area.bbox[2], area.bbox[3]]] } : { center: [-70.2568, 43.6591], zoom: 10 }),
-    maxZoom: 18,
-  });
+  const d = await createDeviceMap("map", m);
+  map = d.map;
   map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: false }), "top-right");
   map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
-  map.on("load", () => {
-    for (const [name, o] of Object.entries(OVERLAYS)) {
-      map.addSource(name, { type: "geojson", data: EMPTY });
-      o.layers.forEach(l => map.addLayer({ ...l, source: name }));
-      wireInteraction(o);
-    }
-    renderBasemaps();
-    setBasemap(localStorage.getItem(BASEMAP_KEY) || "street");
-    mapReady = true;
-    update();
-  });
+  Object.values(OVERLAYS).forEach(wireInteraction);
+  if (!d.basemaps.some(b => b.available)) {
+    showMsg("The offline map tiles are missing (see map-setup.sh): devices are shown on a blank background.");
+  }
   $("fit").addEventListener("click", () => {
-    if (!fitDevices() && area) map.fitBounds([[area.bbox[0], area.bbox[1]], [area.bbox[2], area.bbox[3]]]);
+    if (!fitDevices(map, deviceFeatures(base, units)) && d.area) map.fitBounds(areaBounds(d.area));
   });
+  dm = d;
+  renderBasemaps();
+  chooseBasemap(localStorage.getItem(BASEMAP_KEY) || "street");
+  update();
 }
 
 startMap().catch(e => showMsg(`The map could not start: ${esc(e.message)}`));

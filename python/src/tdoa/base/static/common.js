@@ -1,5 +1,5 @@
-// Shared by the overview (index.html), a drifter's page (unit.html), the system configuration (config.html)
-// and the map (map.html).
+// Shared by the home page (index.html), a drifter's page (unit.html), the system configuration (config.html),
+// the map (map.html) and real-time listening (listen.html).
 
 const STATE_TEXT = { ok: "Connected", warn: "Connected: check", down: "No link" };
 
@@ -46,6 +46,24 @@ function baseGpsText(b) {
   return parts.join(", ");
 }
 
+// a GPS fix as HTML: "3D fix, 9/12 satellites" (`brief`: "3D fix, 9 sats")
+function fixText(g, brief = false) {
+  const fix = g.mode >= 2 ? `<span class="good">${g.mode}D fix</span>` : `<span class="warned">no fix</span>`;
+  return fix + (!g.sats ? "" : brief ? `, ${g.sats[0]} sats` : `, ${g.sats[0]}/${g.sats[1]} satellites`);
+}
+
+// a chrony clock (a drifter's summary or the base station's) as HTML
+function clockText(c) {
+  return c.locked ? `<span class="good">GPS (PPS) locked</span>` :
+    c.leap === "Normal" ? `<span class="warned">network time</span> <span class="dim">(not GPS)</span>` : `<span class="bad">not set</span>`;
+}
+
+function piText(p) {
+  const flags = p.throttled && p.throttled !== "0x0" ? ` <span class="bad">power flags ${esc(p.throttled)}</span>` : "";
+  return [p.temp != null ? `${p.temp.toFixed(0)} °C` : null, p.volts != null ? `${p.volts.toFixed(2)} V core` : null]
+    .filter(Boolean).join(", ") + flags;
+}
+
 async function api(path, opts = {}) {
   const r = await fetch(path, opts.body === undefined ? opts : {
     ...opts, method: opts.method || "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(opts.body),
@@ -84,23 +102,14 @@ function unitRows(u, full) {
   rows.push(["Recording", `<span class="${st.ok ? "" : "bad"}">${esc(st.text || "-")}</span>` +
     (u.rec && full ? ` <span class="dim">(file ${u.rec.file}${u.rec.xruns ? `, ${u.rec.xruns} overruns` : ""})</span>` : "")]);
   if (g) {
-    const fix = g.mode >= 2 ? `<span class="good">${g.mode}D fix</span>` : `<span class="warned">no fix</span>`;
-    const sats = g.sats ? `, ${g.sats[0]}/${g.sats[1]} satellites` : "";
     const pos = g.lat != null ? `<br><span class="dim">${g.lat.toFixed(5)}, ${g.lon.toFixed(5)}</span>` : "";
-    rows.push(["GPS", fix + sats + pos]);
+    rows.push(["GPS", fixText(g) + pos]);
     if (u.from_base) rows.push(["From base", `${distance(u.from_base.m)} ${compass(u.from_base.bearing)} <span class="dim">(${u.from_base.bearing}°)</span>`]);
   } else {
     rows.push(["GPS", "-"]);
   }
-  if (c) {
-    rows.push(["Clock", c.locked ? `<span class="good">GPS (PPS) locked</span>` :
-      c.leap === "Normal" ? `<span class="warned">network time</span> <span class="dim">(not GPS)</span>` : `<span class="bad">not set</span>`]);
-  }
-  const flags = p.throttled && p.throttled !== "0x0" ? ` <span class="bad">power flags ${esc(p.throttled)}</span>` : "";
-  if (p.temp != null || p.volts != null) {
-    rows.push(["Pi", [p.temp != null ? `${p.temp.toFixed(0)} °C` : null, p.volts != null ? `${p.volts.toFixed(2)} V core` : null]
-      .filter(Boolean).join(", ") + flags]);
-  }
+  if (c) rows.push(["Clock", clockText(c)]);
+  if (p.temp != null || p.volts != null) rows.push(["Pi", piText(p)]);
   if (r.ch != null) rows.push(["Radio", `channel ${r.ch}, power ${esc(r.power)}` + (full && r.fec ? `, FEC ${r.fec[0]}/${r.fec[1]}` : "")]);
   if (u.test) rows.push(["Test calls", esc(u.test.call)]);
   rows.push(["Wi-Fi", u.ssh == null ? `<span class="dim">checking…</span>` :
@@ -110,6 +119,33 @@ function unitRows(u, full) {
     rows.push(["Up", duration(u.uptime)]);
     rows.push(["Code", esc(u.version || "-")]);
   }
+  return rows;
+}
+
+// the few rows of a drifter's card on the home page; a drifter that is down shows its last known
+// recording state and fix (the card dims them), but no uptime
+function briefRows(u) {
+  const st = u.storage || {};
+  return [
+    ["Recording", `<span class="${st.ok ? "" : "bad"}">${esc(st.text || "-")}</span>`],
+    ["GPS", u.gps ? fixText(u.gps, true) : "-"],
+    ["Up", u.state === "down" || u.uptime == null ? "-" : duration(u.uptime)],
+  ];
+}
+
+// the base station's status, from /api/base
+function baseRows(b) {
+  const r = b.radio, p = b.pi || {};
+  const rows = [
+    ["Network", esc([b.host, ...(b.ips || [])].filter(Boolean).join(" · ") || "-")],
+    ["Radio", r ? `listening on channel ${esc(r.ch)}` : `<span class="bad">no radio adapter</span>`],
+    ["GPS", b.gps ? fixText(b.gps) : `<span class="dim">no GPS</span>`],
+  ];
+  if (b.clock) rows.push(["Clock", clockText(b.clock)]);
+  if (b.disk_gb != null) rows.push(["Storage", `${b.disk_gb} GB free`]);
+  if (p.temp != null || p.volts != null) rows.push(["Pi", piText(p)]);
+  rows.push(["Up", duration(b.up)]);
+  rows.push(["Code", esc(b.version || "-")]);
   return rows;
 }
 
