@@ -8,14 +8,12 @@
 .Ruserdata
 
 # Project specific
-figures
 reports
-data
-tests
-cad
-docs
 wrk
-!python/tests/
+
+# Field data and generated maps are too large for git (the rest of data/ is tracked)
+data/map/
+data/rangetest-*/
 
 # Python bytecode (tests import src/recorder.py)
 __pycache__/
