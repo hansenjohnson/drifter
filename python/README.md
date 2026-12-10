@@ -45,6 +45,18 @@ uv run tdoa-events detections.csv -o events/      # matching and chance rates on
 - **TDOA:** each drifter's audio is cut by GPS time around its own onset, in the class's window and band (`tdoa.analysis.classes`), and correlated with the class's method (`whiten` when a clean noise stretch is found before the event, else `cc`); the onset difference is added back. With three or more drifters the correlation peaks are chosen jointly (`xcorr.joint_tdoas`): the arrival times that best fit all pairs at once, which avoids most cycle slips (picking a fringe one cycle off) on narrowband calls; `--peaks independent` takes each pair's highest peak, and `independent_tdoa_s` always records it. Lags are limited to distance / sound speed plus both clock uncertainties plus 10 ms. `--window common` uses one window for all drifters instead.
 - **Outputs:** `events.csv` (one row per event and unit), `event_tdoas.csv` (one row per event and pair: TDOA, peak, PSR, the onset difference, clocks, whether the window crosses a file boundary), `event_closures.csv` (one row per triplet: tdoa_ij + tdoa_jk − tdoa_ik). TDOAs include clock errors; closures don't, so they check the correlation even on mtime-timed (±50 ms) data.
 
+### Aligning events by hand
+`tdoa-align` shows one multi-drifter event at a time, for lining it up by hand: ground truth for the TDOA algorithms (closure can't show a cycle slip once peaks are chosen jointly).
+```
+uv run --extra gui tdoa-align events/ --recordings ~/Documents/2026-04-20 [--detections detections.csv]
+uv run tdoa-align report events/       # score events/event_tdoas.csv against the hand alignments
+```
+- **Top:** every drifter's audio, band-passed to the class's band without phase shift, drawn relative to its arrival time (*Overlay traces* draws them on one line; zoom in to see the cycles line up).
+- **Middle:** each drifter's correlation with the reference drifter: highest peaks (dots), each pair's own highest peak (red), the joint choice (green), the hand TDOA (yellow line).
+- **Moving a drifter:** drag its trace (Shift-drag pans), drag its yellow line, click a peak, or use ←/→ (1 sample; Shift: one fringe; Ctrl: 1 ms). ↑/↓ select a drifter, `R` makes it the reference, Space plays it, `J`/`H`/`O` start again from the joint choice, the highest peaks or the detector onsets, `F` refits (and switches the correlations between ±25 ms and all lags).
+- **Verdicts:** `A` aligned, `U` unsure, `X` different (not the same sound on every drifter, a matching error), Backspace clears; `N`/`P` move between events. They save at once to `events.alignments.csv` with each drifter's arrival time, matched to events by their detections, so they survive re-running `tdoa-events`.
+- **Report:** per class, the share of pairs within 0.5 ms of the hand TDOA, cycle slips (2–15 ms off) and other errors, for the chosen TDOA and for the highest peak, plus how often events weren't the same sound, by number of drifters.
+
 ## Simulation
 `tdoa-sim` simulates drifter recordings of a sound from a known position, for developing cross-correlation and localization with an exactly known answer. It writes `unit<N>.wav` per drifter and `truth.json` (true and reported positions, every arrival, and the true TDOAs).
 ```
@@ -136,6 +148,7 @@ The `tdoa` package is split by where the code runs:
 - `sim.py`: simulated recordings with known geometry, echoes, clock errors and real or white noise (`tdoa-sim`, see Simulation).
 - `extract.py`: a unit's audio between two GPS times, stitched across files, with the gaps, clock jumps at file boundaries and clock uncertainty reported; and noise-only stretches clear of detections, for prewhitening. `Session.read_window` (the GUI) uses it.
 - `associate.py`, `events.py`: matching detections across drifters into events, the chance rate, and per-class TDOA and closure per event (`tdoa-events`, see Events).
+- `alignments.py`: hand alignments of events (made in `tdoa-align`, `gui/align.py`) and the report scoring TDOA runs against them.
 
 ## Timing
 Each file's samples are mapped to GPS time by a linear clock (`tdoa.analysis.timing.FileClock`: time of sample 0 plus the true sample rate). `--clock best` (the default, also in the GUI) uses the most accurate source available for each file:
