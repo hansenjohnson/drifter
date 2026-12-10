@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from . import extract
 from .io import GpsInfo, LogInfo, Recording
 from .timing import FileClock, carried_offsets, file_clock
 
@@ -33,6 +34,7 @@ class Session:
         self._clocks: dict[tuple[Recording, str], FileClock | None] = {}
         self._gps: dict[Recording, GpsInfo] = {}
         self._logs: dict[Recording, LogInfo] = {}
+        self._fs: dict[Recording, int] = {}
         self._tracks: dict[str, Track] = {}
         self._carried: dict[Recording, float] | None = None
         if recordings:
@@ -54,6 +56,7 @@ class Session:
         self._clocks.clear()
         self._gps.clear()
         self._logs.clear()
+        self._fs.clear()
         self._tracks.clear()
         self._carried = None
 
@@ -116,28 +119,14 @@ class Session:
         Returns (samples, fs). Samples follow the nominal sample rate on a regular grid
         starting at t0; gaps with no recording are zero.
         """
-        off = self.offsets.get(unit, 0.0)
-        out, fs = None, None
-        for rec in self.unit_recordings(unit):
-            c = self.clock(rec)
-            if c is None or c.t_end + off < t0 or c.t0 + off > t1:
-                continue
-            if out is None:
-                fs = round(c.fs)
-                out = np.zeros(int(round((t1 - t0) * fs)), dtype=np.float32)
-            s0 = int(np.floor(c.sample(t0 - off)))
-            s1 = int(np.ceil(c.sample(t1 - off)))
-            s0c, s1c = max(0, s0), min(c.n_frames, s1)
-            if s1c <= s0c:
-                continue
-            x, _ = rec.read(s0c, s1c)
-            i = int(round((float(c.time(s0c)) + off - t0) * fs))
-            j0, j1 = max(0, i), min(out.size, i + x.size)
-            if j1 > j0:
-                out[j0:j1] = x[j0 - i:j1 - i]
-        if out is None:
-            return np.zeros(0, dtype=np.float32), 0.0
-        return out, float(fs)
+        x, fs, _ = extract.segment(self, unit, t0, t1, offset=self.offsets.get(unit, 0.0))
+        return x, fs
+
+    def nominal_fs(self, rec: Recording) -> int:
+        """The sample rate in the wav header (the clock's fs includes the oscillator's ppm error)."""
+        if rec not in self._fs:
+            self._fs[rec] = rec.info().fs
+        return self._fs[rec]
 
     def log(self, rec: Recording) -> LogInfo:
         if rec not in self._logs:

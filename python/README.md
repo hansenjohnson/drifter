@@ -35,6 +35,16 @@ Label summary (precision per kind, what each kind was labelled as, and precision
 uv run tdoa-labels report ../data/drone2/label_queue_ccb2026.csv
 ```
 
+## Events: matching across drifters and TDOA
+`tdoa-events` groups detections heard on several drifters into events, then cross-correlates each multi-drifter event to get its TDOAs:
+```
+uv run tdoa-events detections.csv --recordings ~/Documents/2026-04-20 -o events/
+uv run tdoa-events detections.csv -o events/      # matching and chance rates only, no audio needed
+```
+- **Matching:** two detections of the same class can be the same sound if their onsets differ by at most the drifters' distance / sound speed plus both clock uncertainties plus the class's onset slack (50 ms for impulses, 300 ms for tonal calls). Grouping is greedy, strongest first, at most one detection per unit, and every member must fit every other. Distances come from the detections' positions (`--max-spacing` when one is missing). The chance rate repeats the matching with each unit's times shifted by 60–90 s.
+- **TDOA:** each drifter's audio is cut by GPS time around its own onset, in the class's window and band (`tdoa.analysis.classes`), and correlated with the class's method (`whiten` when a clean noise stretch is found before the event, else `cc`); the onset difference is added back. With three or more drifters the correlation peaks are chosen jointly (`xcorr.joint_tdoas`): the arrival times that best fit all pairs at once, which avoids most cycle slips (picking a fringe one cycle off) on narrowband calls; `--peaks independent` takes each pair's highest peak, and `independent_tdoa_s` always records it. Lags are limited to distance / sound speed plus both clock uncertainties plus 10 ms. `--window common` uses one window for all drifters instead.
+- **Outputs:** `events.csv` (one row per event and unit), `event_tdoas.csv` (one row per event and pair: TDOA, peak, PSR, the onset difference, clocks, whether the window crosses a file boundary), `event_closures.csv` (one row per triplet: tdoa_ij + tdoa_jk − tdoa_ik). TDOAs include clock errors; closures don't, so they check the correlation even on mtime-timed (±50 ms) data.
+
 ## Simulation
 `tdoa-sim` simulates drifter recordings of a sound from a known position, for developing cross-correlation and localization with an exactly known answer. It writes `unit<N>.wav` per drifter and `truth.json` (true and reported positions, every arrival, and the true TDOAs).
 ```
@@ -124,6 +134,8 @@ The `tdoa` package is split by where the code runs:
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
 - `xcorr.py`: TDOA between pairs of drifters by generalized cross-correlation (`cc`, `phat`, `scot`, `envelope`, and `whiten`/`ml`, which are prewhitened by each drifter's noise spectrum from a noise-only stretch before the call; `whiten` is the recommended default, as it notches out steady tones such as boat engine lines), limited to physically possible lags, with quality metrics (normalized peak, peak-to-sidelobe ratio) and a closure check for triplets. `scripts/xcorr_benchmark.py` compares the methods on simulated scenes, per sound class (`--classes`) and window (`--window aligned|common|fixed`).
 - `sim.py`: simulated recordings with known geometry, echoes, clock errors and real or white noise (`tdoa-sim`, see Simulation).
+- `extract.py`: a unit's audio between two GPS times, stitched across files, with the gaps, clock jumps at file boundaries and clock uncertainty reported; and noise-only stretches clear of detections, for prewhitening. `Session.read_window` (the GUI) uses it.
+- `associate.py`, `events.py`: matching detections across drifters into events, the chance rate, and per-class TDOA and closure per event (`tdoa-events`, see Events).
 
 ## Timing
 Each file's samples are mapped to GPS time by a linear clock (`tdoa.analysis.timing.FileClock`: time of sample 0 plus the true sample rate). `--clock best` (the default, also in the GUI) uses the most accurate source available for each file:

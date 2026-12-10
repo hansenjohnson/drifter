@@ -84,6 +84,7 @@ Code lives in `python/src/tdoa/{gui,analysis,receive}` and `r/`.
 - **Analysis:**
   - `tdoa-detect` finds whale calls in the recovered recordings and times each one to GPS from the PPS channel or the `.tim` timestamps.
   - `tdoa-sim` simulates recordings of a sound from a known position, with real field noise, for developing TDOA localization against a known answer.
+  - `tdoa-events` matches detections across drifters into events and estimates each event's TDOAs and closures.
   - The review GUI (`tdoa-gui`) shows aligned spectrograms from several drifters next to their positions.
   - The R scripts summarize deployments.
 
