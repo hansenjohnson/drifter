@@ -69,7 +69,7 @@ Code lives in `base/`, `radio/` and `python/src/tdoa/{base,receive,common}`.
   - a home page: a mini-map, a button for real-time listening, and the status of the base station and every drifter,
   - one drifter's details, live audio, settings and restarts,
   - a map,
-  - real-time listening (a placeholder for now),
+  - real-time listening: live scrolling spectrograms of every drifter on one time axis, with the last hour kept to scroll back through,
   - the base station's Wi-Fi settings.
 - **Control:** the radio is one-way, so settings changes go to the drifters over ordinary Wi-Fi and ssh. These cover recorder gain, radio channel, power and error correction, test calls, and restarts.
 - **Support:**

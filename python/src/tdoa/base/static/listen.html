@@ -6,29 +6,46 @@
 <title>Real-time listening: drifter base station</title>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/common.js"></script>
+<script src="/static/spectro.js"></script>
 </head>
 <body>
 <header>
   <a class="back" href="/">← Home</a>
   <h1>Real-time listening</h1>
+  <span class="sub" id="readout">…</span>
 </header>
-<main>
+<main class="wide">
   <section class="panel msg err" id="banner" hidden></section>
+  <div class="row scontrols">
+    <label for="fmax">Frequencies</label>
+    <select id="fmax">
+      <option value="4400">0–4.4 kHz</option>
+      <option value="2000">0–2 kHz</option>
+      <option value="1000">0–1 kHz</option>
+      <option value="500">0–500 Hz</option>
+    </select>
+    <label for="contrast">Contrast</label>
+    <input type="range" id="contrast" min="10" max="70" step="1">
+    <span class="dim">Drag sideways (or swipe, or use ← →) to look back up to an hour.</span>
+  </div>
+  <section class="spectro" id="spectro" tabindex="0" aria-label="Spectrograms of every drifter: drag sideways to scroll back in time">
+    <div class="srows"><p class="sempty dim">Connecting to the base station…</p></div>
+    <canvas class="saxis"></canvas>
+    <button class="primary tolive" hidden>Return to live ▸</button>
+  </section>
   <section class="panel">
-    <h2>Coming soon</h2>
-    <p>This page will be for listening to the drifters live. For now, open a drifter's page and use its
-      <b>Listen live</b> panel.</p>
-    <div class="row" id="units"><span class="dim">…</span></div>
+    <h2>Detected sounds</h2>
+    <p class="note">Call detection, and sounds heard by several drifters (with their positions on the map), will be listed here.</p>
   </section>
 </main>
 <script>
-async function refreshUnits() {
-  const units = (await api("/api/units")).units;
-  document.getElementById("units").innerHTML = units.map(u =>
-    `<a href="/unit/${encodeURIComponent(u.unit)}">Drifter ${esc(u.unit)}</a> ${headerLine(u)}`).join(" &nbsp; ") ||
-    `<span class="dim">No drifters configured or heard yet.</span>`;
-}
-poll(refreshUnits, 5000, document.getElementById("banner"));
+const view = new SpectroView(document.getElementById("spectro"));
+const fmax = document.getElementById("fmax"), contrast = document.getElementById("contrast");
+fmax.value = String(view.fmax);
+if (!fmax.value) { fmax.value = "1000"; view.setFmax(1000); }
+contrast.value = String(view.contrast);
+fmax.addEventListener("change", () => view.setFmax(Number(fmax.value)));
+contrast.addEventListener("input", () => view.setContrast(Number(contrast.value)));
 </script>
 </body>
 </html>

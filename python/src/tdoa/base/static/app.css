@@ -225,3 +225,24 @@ button.link { min-height: 0; padding: 2px 4px; border: 0; background: none; colo
 .maptip .maplibregl-popup-content { background: var(--panel); color: var(--text); font: 14px/1.4 system-ui, sans-serif; padding: 8px 10px; border-radius: 8px; }
 .maptip .maplibregl-popup-tip { display: none; }
 .maptip .badge { font-size: 11px; padding: 1px 7px; }
+
+/* real-time listening: a spectrogram row per drifter on one time axis (spectro.js) */
+main.wide { max-width: none; }
+.scontrols { margin-top: 0; }
+.scontrols label { min-width: 0; }
+.scontrols input[type=range] { width: 140px; }
+.spectro {
+  position: relative; margin-bottom: 16px; padding: 10px 12px 6px;
+  background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius);
+}
+.spectro:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
+.srows { cursor: grab; touch-action: pan-y; user-select: none; }
+.srows.dragging { cursor: grabbing; }
+.srow + .srow { margin-top: 8px; }
+.srow-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 15px; margin: 0 0 4px 52px; }
+.srow-head .badge { font-size: 12px; padding: 1px 8px; }
+.srow-note { font-size: 13px; }
+.srow canvas { display: block; width: 100%; height: clamp(90px, calc((100dvh - 330px) / 4), 240px); }
+.saxis { display: block; width: 100%; height: 24px; }
+.sempty { margin: 20px 0 20px 52px; }
+.tolive { position: absolute; right: 18px; bottom: 40px; z-index: 2; box-shadow: 0 2px 8px rgba(0, 0, 0, .25); }

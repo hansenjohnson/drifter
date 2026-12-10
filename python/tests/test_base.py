@@ -279,6 +279,37 @@ def test_audio_websocket(hub):
         assert wait_for(lambda: hub.summary("7")["listeners"] == 0)
 
 
+def test_spectrogram_websocket_and_history(hub):
+    from tdoa.base import spectro as SP
+    with TestClient(A.create_app(hub, background=False)) as client:
+        with client.websocket_connect("/ws/spectrogram") as ws:
+            cfg = ws.receive_json()
+            assert cfg["type"] == "config" and cfg["bins"] == SP.BINS and cfg["history_s"] == SP.HISTORY_S
+            st = ws.receive_json()
+            assert st["type"] == "status" and [u["unit"] for u in st["units"]] == ["2", "3"]
+            assert wait_for(lambda: len(hub.watchers) == 1)
+            send(hub.port, audio_packets(1.0))
+            while True:  # status messages come in between
+                m = ws.receive()
+                if m.get("bytes"):
+                    break
+            unit, times, data = SP.unpack(m["bytes"])
+            assert unit == "7" and len(times) > 0 and data.shape == (len(times), SP.BINS)
+            assert abs(times[0] - time.time()) < 60
+        assert wait_for(lambda: not hub.watchers)
+
+        assert wait_for(lambda: len(hub.spectro["7"].range(0, 1e10)[0]) > 20)
+        t = hub.spectro["7"].range(0, 1e10)[0]
+        r = client.get("/api/spectrogram/7", params={"start": t[0] - 1, "end": t[-1] + 1})
+        assert r.status_code == 200 and r.headers["content-type"] == "application/octet-stream"
+        unit, times, data = SP.unpack(r.content)
+        assert unit == "7" and len(times) == len(t)
+        unit, times, _ = SP.unpack(client.get("/api/spectrogram/2", params={"start": 0, "end": 10}).content)
+        assert unit == "2" and len(times) == 0  # expected, never heard
+        assert client.get("/api/spectrogram/9", params={"start": 0, "end": 10}).status_code == 404
+        assert client.get("/api/spectrogram/7", params={"start": 0, "end": 1000}).status_code == 400
+
+
 # --- Wi-Fi ----------------------------------------------------------------------------------
 
 from tdoa.base import wifi as W  # noqa: E402

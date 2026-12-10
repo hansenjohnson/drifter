@@ -30,6 +30,7 @@ from ..receive.metrics import (METRICS_FIELDS, link_fields, position_fields, sta
                               stream_fields)
 from ..receive.rx import Block, Receiver, UnitRecorder, UnitStats
 from ..common.status import describe_storage, wfb_radio
+from . import spectro as SP
 from ..receive.wfbstats import LinkSecond, WfbReceiver
 
 LINK_LOST_S = 15.0       # nothing heard (audio or status) for this long: the radio link is down
@@ -124,7 +125,8 @@ class LinkTail(threading.Thread):
 
 
 class Listener:
-    """One live listener's audio: int16 PCM chunks, the oldest dropped if it falls behind."""
+    """One live listener's messages (audio: int16 PCM chunks; spectrograms: packed columns), the oldest
+    dropped if it falls behind."""
 
     def __init__(self, loop: asyncio.AbstractEventLoop, maxsize: int = 200):
         self.loop = loop
@@ -138,7 +140,8 @@ class Listener:
 
 class Hub:
     def __init__(self, expected: list[str], out_dir: str | None, wfb_log_dir: str | None = None,
-                 port: int = 5600, bind: str = "0.0.0.0", latency_s: float = 6.0):
+                 port: int = 5600, bind: str = "0.0.0.0", latency_s: float = 6.0,
+                 spectro_history_s: float = SP.HISTORY_S):
         self.expected = list(expected)
         self.out_dir = out_dir
         self.rx = Receiver(port, bind, latency_s)
@@ -147,6 +150,9 @@ class Hub:
         self.last_audio: dict[str, float] = {}   # unit -> arrival of its latest received audio
         self.fs: dict[str, float] = {}
         self.listeners: dict[str, set[Listener]] = {}
+        self.spectro: dict[str, SP.UnitSpectrogram] = {}  # every unit's live spectrogram and its history
+        self.spectro_history_s = spectro_history_s
+        self.watchers: set[Listener] = set()  # the real-time listening pages: every unit's new columns
         self.reachable: dict[str, tuple[bool, float]] = {}  # unit -> (ssh port open, when checked); control.py
         self.links: dict[str, LinkTail] = {}
         if wfb_log_dir:
@@ -239,6 +245,14 @@ class Hub:
         if b.valid:
             self.last_audio[b.unit] = b.arrival
         self.fs[b.unit] = b.fs
+        sp = self.spectro.get(b.unit)
+        if sp is None:
+            sp = self.spectro[b.unit] = SP.UnitSpectrogram(self.spectro_history_s)
+        cols = sp.feed(b)
+        if cols is not None and self.watchers:
+            msg = SP.pack(b.unit, *cols)
+            for w in list(self.watchers):
+                w.loop.call_soon_threadsafe(w.put, msg)
         listeners = self.listeners.get(b.unit)
         if listeners:
             pcm = np.clip(np.round(b.samples * 32768.0), -32768, 32767).astype("<i2").tobytes()
@@ -353,6 +367,27 @@ class Hub:
     def unlisten(self, unit: str, lst: Listener) -> None:
         with self._lock:
             self.listeners.get(unit, set()).discard(lst)
+
+    def watch(self, loop: asyncio.AbstractEventLoop) -> Listener:
+        """Every unit's new spectrogram columns (spectro.pack messages), as they are made."""
+        w = Listener(loop, maxsize=2000)
+        with self._lock:
+            self.watchers.add(w)
+        return w
+
+    def unwatch(self, w: Listener) -> None:
+        with self._lock:
+            self.watchers.discard(w)
+
+    def spectrogram(self, unit: str, t0: float, t1: float) -> bytes:
+        sp = self.spectro.get(unit)
+        if sp is None:
+            return SP.pack(unit, np.zeros(0), np.zeros((0, SP.BINS), np.uint8))
+        return SP.pack(unit, *sp.range(t0, t1))
+
+    def spectro_clock(self, unit: str) -> str | None:
+        sp = self.spectro.get(unit)
+        return sp.clock if sp else None
 
     # --- summaries for the web app ----------------------------------------------------
 

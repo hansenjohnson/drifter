@@ -28,11 +28,11 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import Body, FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from ..common import status as S
-from . import control, wifi
+from . import control, spectro, wifi
 from .hub import Hub
 
 STATIC = Path(__file__).parent / "static"
@@ -330,6 +330,47 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
             pass
         finally:
             hub.unlisten(unit, lst)
+
+    # --- Spectrograms (the real-time listening page) -----------------------------------
+
+    @app.get("/api/spectrogram/{unit}")
+    async def get_spectrogram(unit: str, start: float, end: float):
+        """The unit's spectrogram columns from start to end (POSIX s): spectro.pack's binary format."""
+        known(unit)
+        if not end > start or end - start > 120:
+            raise HTTPException(400, "end must be after start, at most 120 s later")
+        return Response(hub.spectrogram(unit, start, end), media_type="application/octet-stream")
+
+    def spectro_status() -> dict:
+        units = []
+        for u in hub.units():
+            s = hub.summary(u)
+            units.append({"unit": u, "state": s["state"], "heard_age": s["heard_age"], "clock": hub.spectro_clock(u)})
+        return {"type": "status", "server_time": time.time(), "units": units}
+
+    @app.websocket("/ws/spectrogram")
+    async def spectrogram_ws(ws: WebSocket):
+        """Every unit's new columns (binary, spectro.pack) as they are made, after one JSON config message;
+        a JSON status every second (the base station's time and each unit's link and clock)."""
+        await ws.accept()
+        w = hub.watch(asyncio.get_running_loop())
+        try:
+            await ws.send_json({"type": "config", **spectro.config(hub.spectro_history_s), "server_time": time.time()})
+            next_status = 0.0
+            while True:
+                now = time.monotonic()
+                if now >= next_status:
+                    await ws.send_json(spectro_status())
+                    next_status = now + 1.0
+                try:
+                    msg = await asyncio.wait_for(w.q.get(), timeout=max(0.01, next_status - time.monotonic()))
+                except asyncio.TimeoutError:
+                    continue
+                await ws.send_bytes(msg)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        finally:
+            hub.unwatch(w)
 
     return app
 
