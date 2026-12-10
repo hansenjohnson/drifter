@@ -1,6 +1,8 @@
 import struct
+from datetime import datetime, timezone
 
 import numpy as np
+import pytest
 
 from tdoa.analysis.io import parse_gps, parse_log, parse_stem, read_wav, wav_info
 from tdoa.analysis.timing import FileClock, file_clock, system_to_gps
@@ -96,3 +98,34 @@ def test_carried_offset_fixes_files_recorded_before_gps_sync(tmp_path):
     assert set(off) == {recs[0]} and np.isclose(off[recs[0]], step, atol=1e-6)
     c = file_clock(recs[0], "name", carried_offset=off[recs[0]])
     assert c.method == "name+carried" and np.isclose(c.t0, recs[0].name_time - step)
+
+
+def test_parse_stem_without_unit():
+    num, unit, t = parse_stem("003-2025-07-16_112553")
+    assert (num, unit) == (3, "0")
+    assert parse_stem("003-2025-07-16_112553", default_unit="G")[1] == "G"
+
+
+def _old_drifter_files(tmp_path, stem, tz):
+    write_wav(tmp_path / f"{stem}.wav", np.zeros(100))
+    (tmp_path / f"{stem}.log").write_text(f"## Log for files beginning at: x ##\n    SAMPLE_RATE=44100\n    LOCAL_TIMEZONE={tz}\n")
+
+
+def test_name_time_in_local_timezone_is_converted_to_utc(tmp_path):
+    from tdoa.analysis.io import scan
+    # GSL 2025: name 11:25:53 EDT, the log's chrony "Ref time (UTC)" says 15:25:52
+    _old_drifter_files(tmp_path, "003-2025-07-16_112553", "EDT")
+    _old_drifter_files(tmp_path, "001-UNIT2-2026-04-20_171949", "UTC")
+    recs = {r.stem: r for r in scan(tmp_path, default_unit="G")}
+    assert recs["003-2025-07-16_112553"].unit == "G"
+    assert recs["003-2025-07-16_112553"].name_time == datetime(2025, 7, 16, 15, 25, 53, tzinfo=timezone.utc).timestamp()
+    assert recs["001-UNIT2-2026-04-20_171949"].name_time == 1776705589.0
+
+
+def test_name_time_iana_zone_and_unknown_zone(tmp_path):
+    from tdoa.analysis.io import UnknownTimezone, name_utc_offset, scan
+    _old_drifter_files(tmp_path, "001-2025-01-10_120000", "America/Halifax")  # AST in January
+    assert name_utc_offset(tmp_path / "001-2025-01-10_120000.log") == -4 * 3600
+    _old_drifter_files(tmp_path, "002-2025-01-10_120500", "Mars/Olympus")
+    with pytest.raises(UnknownTimezone):
+        scan(tmp_path)  # fails loudly rather than skipping the file or guessing

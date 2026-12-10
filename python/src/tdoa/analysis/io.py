@@ -2,7 +2,11 @@
 
 Each recording interval produces files sharing a stem:
     NNN-UNIT<id>-YYYY-MM-DD_HHMMSS.{wav,log,gps}
-plus, from recorder.py, a .tim timing sidecar. recorder.py files are gapless and,
+plus, from recorder.py, a .tim timing sidecar. Older deploy.sh versions (e.g. GSL 2025) wrote
+NNN-YYYY-MM-DD_HHMMSS without the unit; those get DEFAULT_UNIT unless the caller gives another.
+
+The timestamp in the name is the system clock at the start, in the log's LOCAL_TIMEZONE: UTC on
+current drifters, but local time (e.g. EDT) on older ones. scan() and from_paths() convert it to UTC. recorder.py files are gapless and,
 with CHANNELS=2, carry the GPS PPS on channel 2 (channel 1 is the hydrophone).
 Every boot writes into a new deployment folder (dep_NN), and file numbers restart
 at 001 in each.
@@ -20,18 +24,60 @@ from pathlib import Path
 
 import numpy as np
 
-FILENAME_RE = re.compile(r"^(?P<num>\d+)-UNIT(?P<unit>[^-]+)-(?P<ts>\d{4}-\d{2}-\d{2}_\d{6})$")
+FILENAME_RE = re.compile(r"^(?P<num>\d+)-(?:UNIT(?P<unit>[^-]+)-)?(?P<ts>\d{4}-\d{2}-\d{2}_\d{6})$")
+DEFAULT_UNIT = "0"  # for file names without UNIT<id>
+
+# LOCAL_TIMEZONE values seen in drifter logs (abbreviations aren't IANA zones), as hours east of UTC
+TZ_HOURS = {"UTC": 0, "GMT": 0, "Z": 0, "EST": -5, "EDT": -4, "AST": -4, "ADT": -3, "NST": -3.5, "NDT": -2.5,
+            "CST": -6, "CDT": -5, "MST": -7, "MDT": -6, "PST": -8, "PDT": -7}
 
 
 # --- filenames ---------------------------------------------------------------
 
-def parse_stem(stem: str) -> tuple[int, str, float]:
-    """Return (file number, unit id, filename timestamp as POSIX seconds UTC)."""
+def parse_stem(stem: str, default_unit: str = DEFAULT_UNIT) -> tuple[int, str, float]:
+    """Return (file number, unit id, filename timestamp as POSIX seconds, read as if UTC).
+
+    The timestamp is only UTC when the drifter's LOCAL_TIMEZONE was UTC; see name_utc_offset()."""
     m = FILENAME_RE.match(stem)
     if not m:
         raise ValueError(f"not a drifter file name: {stem}")
     ts = datetime.strptime(m["ts"], "%Y-%m-%d_%H%M%S").replace(tzinfo=timezone.utc)
-    return int(m["num"]), m["unit"], ts.timestamp()
+    return int(m["num"]), m["unit"] or default_unit, ts.timestamp()
+
+
+class UnknownTimezone(Exception):
+    """A log's LOCAL_TIMEZONE can't be interpreted (deliberately not a ValueError, which scan() skips)."""
+
+
+def name_utc_offset(log_path: str | os.PathLike) -> float:
+    """Seconds to subtract from a parse_stem() timestamp to get UTC, from the log's LOCAL_TIMEZONE.
+
+    0 when there is no log, no LOCAL_TIMEZONE or it is UTC. Accepts the abbreviations in TZ_HOURS and
+    IANA names (e.g. America/Halifax); anything else raises UnknownTimezone rather than silently guessing."""
+    try:
+        with open(log_path, errors="replace") as f:
+            head = f.read(4096)
+    except OSError:
+        return 0.0
+    m = re.search(r"^\s*LOCAL_TIMEZONE=(\S+)", head, re.M)
+    if not m:
+        return 0.0
+    tz = m[1]
+    if tz.upper() in TZ_HOURS:
+        return TZ_HOURS[tz.upper()] * 3600.0
+    try:
+        from zoneinfo import ZoneInfo
+        z = ZoneInfo(tz)
+    except Exception:
+        raise UnknownTimezone(f"{log_path}: unknown LOCAL_TIMEZONE {tz!r}; add it to tdoa.analysis.io.TZ_HOURS") from None
+    m2 = FILENAME_RE.match(Path(log_path).stem)
+    naive = datetime.strptime(m2["ts"], "%Y-%m-%d_%H%M%S") if m2 else datetime(2000, 1, 1)
+    return naive.replace(tzinfo=z).utcoffset().total_seconds()
+
+
+def _recording(wav: Path, default_unit: str) -> Recording:
+    num, unit, t = parse_stem(wav.stem, default_unit)
+    return Recording(wav, num, unit, t - name_utc_offset(wav.with_suffix(".log")))
 
 
 # --- wav ---------------------------------------------------------------------
@@ -276,26 +322,26 @@ class Recording:
         return read_wav(self.wav, channel=channel, start=start, stop=stop)
 
 
-def scan(root: str | os.PathLike, include_gps_only: bool = False) -> list[Recording]:
+def scan(root: str | os.PathLike, include_gps_only: bool = False, default_unit: str = DEFAULT_UNIT) -> list[Recording]:
     """Find drifter recordings under root, sorted by unit, deployment folder and file number.
 
     Recordings with an empty wav are skipped unless include_gps_only is set and a .gps file exists.
+    default_unit is the unit id for file names without one (older drifters).
     """
     recs = []
     for p in Path(root).rglob("*"):
         if p.suffix not in (".wav", ".gps") or (p.suffix == ".gps" and p.with_suffix(".wav").exists()):
             continue
         try:
-            num, unit, t = parse_stem(p.stem)
+            rec = _recording(p.with_suffix(".wav"), default_unit)
         except ValueError:
             continue
-        rec = Recording(p.with_suffix(".wav"), num, unit, t)
         if rec.has_audio or (include_gps_only and rec.gps_path.exists()):
             recs.append(rec)
     return sorted(recs, key=lambda r: r.sort_key)
 
 
-def from_paths(paths) -> list[Recording]:
+def from_paths(paths, default_unit: str = DEFAULT_UNIT) -> list[Recording]:
     """Recordings for an arbitrary selection of .wav/.gps/.log files (siblings are found by stem).
 
     Unlike scan(), stems with only a .gps file are kept so their tracks can still be mapped.
@@ -305,9 +351,8 @@ def from_paths(paths) -> list[Recording]:
         if p.suffix.lower() not in (".wav", ".gps", ".log", ".tim"):
             continue
         try:
-            num, unit, t = parse_stem(p.stem)
+            wav = p.with_suffix(".wav")
+            recs[wav] = _recording(wav, default_unit)
         except ValueError:
             continue
-        wav = p.with_suffix(".wav")
-        recs[wav] = Recording(wav, num, unit, t)
     return sorted(recs.values(), key=lambda r: r.sort_key)

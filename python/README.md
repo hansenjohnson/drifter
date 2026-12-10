@@ -85,6 +85,8 @@ The `tdoa` package is split by where the code runs:
 
 ### Analysis modules (`tdoa.analysis`)
 - `io.py`: readers for the `.wav` (tolerates the placeholder header arecord leaves when killed), `.log`, `.gps` and `.tim` files written by `drifter/deploy.sh` and `drifter/recorder.py`.
+  - Older drifters (e.g. GSL 2025) named files `NNN-YYYY-MM-DD_HHMMSS` without the unit; these get a default unit id.
+  - The time in a file name is in the log's `LOCAL_TIMEZONE`: UTC on current drifters, but EDT on older ones. `scan()` converts it to UTC, and fails on a time zone it doesn't recognize rather than guessing.
 - `detect.py`
   - `detect_upcalls`: spectrogram correlation against a bank of upsweep kernels (Mellinger & Clark 2000) on audio decimated to 2205 Hz, then contour tracing with sweep and linearity checks to reject flat tones and broadband knocks.
   - `detect_transients`: band energy above a rolling noise floor, with hysteresis.
