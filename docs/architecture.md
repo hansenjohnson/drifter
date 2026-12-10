@@ -86,7 +86,7 @@ Code lives in `python/src/tdoa/{gui,analysis,receive}` and `r/`.
   - `tdoa-sim` simulates recordings of a sound from a known position, with real field noise, for developing TDOA localization against a known answer.
   - `tdoa-events` matches detections across drifters into events and estimates each event's TDOAs and closures.
   - `tdoa-align` (GUI) lines up events by hand, as ground truth for the TDOA algorithms; `tdoa-align report` scores a run against it.
-  - The review GUI (`tdoa-gui`) shows aligned spectrograms from several drifters next to their positions.
+  - The review GUI (`tdoa-gui`) shows aligned spectrograms from several drifters next to their positions. A box drawn around a sound on one drifter is searched for on the others (`tdoa-find` from the command line). The search reads audio through an interface that the base station's live streams can also provide.
   - The R scripts summarize deployments.
 
 ### Shared code

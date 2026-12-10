@@ -307,6 +307,9 @@ class MainWindow(QMainWindow):
         self.spec.playheadMoved.connect(self.map.set_time)
         QShortcut(QKeySequence(Qt.Key_Space), self, self.spec.toggle_play)
         self.spec.windowChanged.connect(self._window_changed)
+        for w, key in ((self.spec.sound_speed, "sound_speed"), (self.spec.sound_speed_tol, "sound_speed_tol")):
+            w.setValue(float(self.settings.value(key, w.value())))
+            w.valueChanged.connect(lambda v, key=key: self.settings.setValue(key, v))
 
         # detections table
         self.det_model = DetectionModel()
