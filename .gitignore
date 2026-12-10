@@ -14,6 +14,7 @@ wrk
 # Field data and generated maps are too large for git (the rest of data/ is tracked)
 data/map/
 data/rangetest-*/
+data/drone2/
 
 # Python bytecode (tests import drifter/recorder.py)
 __pycache__/

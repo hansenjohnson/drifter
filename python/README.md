@@ -17,17 +17,23 @@ uv run --extra gui tdoa-gui [DEPLOYMENT_FOLDER]
 - **Files** (left): *Open folder…* scans a deployment (all `dep_NN` folders underneath); *Add files…* takes any mix of `.wav`/`.gps`/`.log`/`.tim` files (siblings are found by name). Each row shows the deployment folder, channel count, the **Clock** used to time it (green = PPS edges in the audio, amber = `.tim` kernel timestamps, red = metadata only) and its **±** uncertainty; hover for the ADC rate, drift and the `.log` settings (code version, gains, chrony status). Select rows (or use *Select: files in spectrogram window / all of unit N*) and *Run detection*. Double-click a file to jump to its start.
 - **PPS timing**: finding the PPS edges reads every sample, so a folder opens with the `.tim` clocks ("alsa-ts (PPS…)") and the PPS clocks are computed in the background (progress in the status bar); results are cached in `~/.cache/tdoa` (or `$TDOA_CACHE_DIR`), so reopening is instant.
 - **Map**: every unit's GPS track over an OpenStreetMap basemap (cached; untick when offline). The thick segment is the spectrogram window, markers show positions at the cursor, and the pairwise ranges at the cursor are listed below.
-- **Spectrograms**: one row per unit (channel 1, the hydrophone) on a shared UTC axis, aligned by the clock model. Drag or click to move the cursor, scroll/drag to zoom and pan, ◀ ▶ or arrow keys to step. *Display offsets* shift a unit's audio by hand (display only). Detection boxes: cyan = upcall, pink = transient. The status line lists the clock each unit uses in the window, and warns when some units only have metadata timing.
+- **Spectrograms**: one row per unit (channel 1, the hydrophone) on a shared UTC axis, aligned by the clock model. Drag or click to move the cursor, scroll/drag to zoom and pan, ◀ ▶ or arrow keys to step. *Display offsets* shift a unit's audio by hand (display only). Detection boxes are coloured by sound class (cyan = upcall, pink = transient); the *Boxes* menu shows or hides each class (transients hidden by default). The status line lists the clock each unit uses in the window, and warns when some units only have metadata timing.
 - **Listen**: pick a track (or click a spectrogram row; the selected row is marked ▶) and press *Play* or Space to play from the cursor to the end of the window; Space again stops and leaves the cursor there. *Speed* works like tape speed (2-4× lifts 50-250 Hz upcalls into a range laptop speakers reproduce well), *Limit to max freq* low-passes at the spectrogram's max frequency, and *Follow* keeps playing for up to 10 minutes while paging the view. A green playhead runs across all rows and the map follows it. Uses QtMultimedia, so on Linux it plays through PulseAudio/PipeWire.
-- **Detections** (bottom): filter by kind and score; double-click to centre the spectrograms on a detection. File menu: load/export detections CSV.
+- **Detections** (bottom): filter by kind, score and label (any / unlabelled / labelled); double-click to centre the spectrograms on a detection. File menu: load/export detections CSV (export keeps every column, including the extra ones in label queues).
+- **Labelling**: load a detections CSV (e.g. a `label_queue_*.csv`), select a row and press a key: `1`–`9` for the sound classes (shown in the bar under the table), `0` noise, `?` unsure, Backspace clears. `N`/`P` move to the next/previous detection; with *Advance* ticked, labelling moves on by itself, and with *Play* ticked each detection plays from 1 s before to 1 s after. Type notes in the notes box (Enter saves them) and your name in *By* (remembered). Labels autosave to `<csv>.labels.csv` next to the CSV and are matched back to detections by unit, file, kind and onset (±50 ms), so they survive re-running the detector. Set *Labels* to *Unlabelled* to work through a queue.
 
 ## CLI usage
 ```
 uv run tdoa-detect ~/Documents/2026-04-20 -o detections.csv --plots plots/
 ```
-Options: `--units 1,3`, `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--kinds upcall`, `--upcall-threshold 6`, `--transient-threshold 15`, `--clock best|pps-audio|alsa-ts|mtime|gpsd|name`, `-j 8`.
+Options: `--units 1,3`, `--default-unit 0` (unit id for older file names without `UNIT<id>`, e.g. GSL 2025), `--start 2026-04-20T16:30 --end 2026-04-20T17:30`, `--kinds upcall` (any sound class with a detector), `--param upcall.threshold=6` / `--param transient.threshold_db=15` (any detector parameter, repeatable; `--upcall-threshold` and `--transient-threshold` still work), `--clock best|pps-audio|alsa-ts|mtime|gpsd|name`, `-j 8`.
 
 `--plots` writes a whole-file spectrogram per recording with detection boxes, and a grid of zoomed snippets for each file containing upcalls (dashed line = refined onset). Use these to tune thresholds.
+
+Label summary (precision per kind, what each kind was labelled as, and precision by score, by number of coincident units and by queue reason):
+```
+uv run tdoa-labels report ../data/drone2/label_queue_ccb2026.csv
+```
 
 ## Output columns
 | column | meaning |
@@ -94,6 +100,8 @@ The `tdoa` package is split by where the code runs:
 - `timing.py`: maps sample index to GPS time per file (see Timing below); `ppsdetect.py` finds PPS edges recorded on channel 2.
 - `cache.py`: on-disk cache for slow per-file results (PPS clocks), keyed by path, size and mtime.
 - `session.py`: a set of loaded recordings with their clocks and GPS tracks, for interactive viewing (the review GUI).
+- `classes.py`: the sound-class registry. Each class has a name, colour, frequency band, TDOA window and xcorr method, and optionally a detector with its parameters. The pipeline, CLI, plots and GUI are all built from it, so adding a class (or a detector for a label-only class such as `gunshot`) is one entry. The label vocabulary is the classes plus `noise` and `unsure`.
+- `labels.py`: manual labels stored next to a detections CSV (`<csv>.labels.csv`), and `tdoa-labels report`.
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
 
 ## Timing

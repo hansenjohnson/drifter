@@ -8,14 +8,16 @@ import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QDateTime, QRectF, Qt, QTimeZone, QTimer, Signal
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDateTimeEdit, QDoubleSpinBox, QGraphicsRectItem,
-                               QHBoxLayout, QLabel, QPushButton, QStyle, QVBoxLayout, QWidget)
+                               QHBoxLayout, QLabel, QMenu, QPushButton, QStyle, QToolButton, QVBoxLayout, QWidget)
 from scipy import signal
 
+from ..analysis import classes
 from ..analysis.session import Session
 from .mapview import unit_color
 from .player import Player, prepare
 
-KIND_PENS = {"upcall": pg.mkPen("#00e5ff", width=1.5), "transient": pg.mkPen("#ff4081", width=1)}
+KIND_PENS = {c.name: pg.mkPen(c.color, width=1 if c.name == "transient" else 1.5) for c in classes.REGISTRY.values()}
+HIDDEN_BY_DEFAULT = {"transient"}  # thousands per file: shown on request
 MAX_SPAN_S = 900.0
 MAX_FRAMES = 3000
 FOLLOW_SPAN_S = 600.0  # how far ahead to queue audio when following playback across windows
@@ -80,11 +82,19 @@ class SpecView(QWidget):
         self.vmax = QDoubleSpinBox(decimals=0, minimum=5, maximum=60, value=25, suffix=" dB")
         self.vmax.setToolTip("Colour scale: dB above each frequency's median")
         self.vmax.valueChanged.connect(self._levels)
-        self.show_transients = QCheckBox("Transients", checked=False)
-        self.show_transients.toggled.connect(self._draw_boxes)
-        self.show_upcalls = QCheckBox("Upcalls", checked=True)
-        self.show_upcalls.toggled.connect(self._draw_boxes)
+        self.show_kinds = QToolButton(text="Boxes", popupMode=QToolButton.InstantPopup)
+        self.show_kinds.setToolTip("Which kinds of detection to outline on the spectrograms")
+        menu = QMenu(self.show_kinds)
+        self.kind_actions = {}
+        for c in classes.REGISTRY.values():
+            a = menu.addAction(c.label)
+            a.setCheckable(True)
+            a.setChecked(c.name not in HIDDEN_BY_DEFAULT)
+            a.toggled.connect(self._draw_boxes)
+            self.kind_actions[c.name] = a
+        self.show_kinds.setMenu(menu)
         self.status = QLabel()
+
 
         # --- playback
         self.player = Player(self)
@@ -120,8 +130,7 @@ class SpecView(QWidget):
 
         bar = QHBoxLayout()
         for w in (QLabel("Start (UTC)"), self.start_edit, prev_b, next_b, QLabel("Length"), self.length,
-                  QLabel("Max freq"), self.fmax, QLabel("Contrast"), self.vmax, QLabel("Show:"),
-                  self.show_upcalls, self.show_transients):
+                  QLabel("Max freq"), self.fmax, QLabel("Contrast"), self.vmax, self.show_kinds):
             bar.addWidget(w)
         bar.addStretch()
         listen = QHBoxLayout()
@@ -262,13 +271,24 @@ class SpecView(QWidget):
         for u, p in self.plots.items():
             p.setLabel("left", f"▶ U{u}" if u == sel else f"U{u}", units="Hz", color=p.unit_color)
 
-    def start_playback(self) -> None:
+    def play_unit_named(self, unit: str) -> None:
+        i = self.play_unit.findData(unit)
+        if i >= 0:
+            self.play_unit.setCurrentIndex(i)
+
+    def start_playback(self, t0: float | None = None, t1: float | None = None) -> None:
+        """Play the selected unit from the cursor to the end of the window, or from t0 to t1 if given."""
         unit = self.play_unit.currentData()
         if not self.session or unit is None:
             return
+        if self.player.playing or self.play_timer.isActive():
+            self.stop_playback()
         v0, v1 = self.view_range()
-        t0 = self.cursor_t if v0 <= self.cursor_t < v1 - 0.01 * (v1 - v0) else v0
-        t1 = t0 + FOLLOW_SPAN_S if self.follow.isChecked() else v1
+        if t0 is None:
+            t0 = self.cursor_t if v0 <= self.cursor_t < v1 - 0.01 * (v1 - v0) else v0
+            t1 = t0 + FOLLOW_SPAN_S if self.follow.isChecked() else v1
+        elif t1 is None:
+            t1 = v1
         x, fs = self.session.read_window(unit, t0, t1)
         if not fs or not np.any(x):
             self.status.setText(f"No audio for unit {unit} from the cursor to the end of the window.")
@@ -385,17 +405,18 @@ class SpecView(QWidget):
         if not self.session:
             return
         t0, t1 = self._loaded
-        kinds = {k for k, cb in (("upcall", self.show_upcalls), ("transient", self.show_transients)) if cb.isChecked()}
+        hidden = {k for k, a in self.kind_actions.items() if not a.isChecked()}
         for d in self.detections:
             u = d["unit"]
-            if d["kind"] not in kinds or u not in self.plots:
+            if d["kind"] in hidden or u not in self.plots:
                 continue
             a, b = detection_times(self.session, d)
             if b < t0 or a > t1:
                 continue
             r = QGraphicsRectItem(a, d["f_low"], b - a, d["f_high"] - d["f_low"])
             r.setPen(KIND_PENS.get(d["kind"], pg.mkPen("w")))
-            r.setToolTip(f'{d["kind"]} score {d["score"]:.1f}, {d["f_low"]:.0f}-{d["f_high"]:.0f} Hz')
+            lab = f', labelled {d["label"]}' if d.get("label") else ""
+            r.setToolTip(f'{d["kind"]} score {d["score"]:.1f}, {d["f_low"]:.0f}-{d["f_high"]:.0f} Hz{lab}')
             self.plots[u].addItem(r)
             self.boxes.append((self.plots[u], r))
 

@@ -7,10 +7,12 @@ import os
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
-from .detect import Detection, TransientParams, UpcallParams, detect_transients, detect_upcalls
+from . import classes
+from .detect import Detection
 from .io import Recording
 from .timing import FileClock, file_clock
 
@@ -25,10 +27,17 @@ COLUMNS = [
 
 @dataclass
 class Config:
-    kinds: tuple[str, ...] = ("upcall", "transient")
-    upcall: UpcallParams = field(default_factory=UpcallParams)
-    transient: TransientParams = field(default_factory=TransientParams)
+    kinds: tuple[str, ...] = ("upcall", "transient")   # sound classes to detect (tdoa.analysis.classes)
+    params: dict[str, Any] = field(default_factory=dict)  # kind -> detector params; missing = the defaults
     clock_method: str = "best"
+
+    def __post_init__(self):
+        for k in self.kinds:
+            if not classes.get(k).has_detector:
+                raise ValueError(f"sound class {k!r} has no detector yet; detectable: {', '.join(classes.detectors())}")
+
+    def params_for(self, kind: str) -> Any:
+        return self.params.get(kind) or classes.get(kind).default_params()
 
 
 def iso(t: float) -> str:
@@ -64,10 +73,8 @@ def process(rec: Recording, cfg: Config, plot_dir: str | None = None,
     info, gps = rec.info(), rec.gps()
     clock = file_clock(rec, cfg.clock_method, info=info, gps=gps, carried_offset=carried_offset)
     dets: list[Detection] = []
-    if "upcall" in cfg.kinds:
-        dets += detect_upcalls(x, fs, cfg.upcall)
-    if "transient" in cfg.kinds:
-        dets += detect_transients(x, fs, cfg.transient)
+    for kind in cfg.kinds:
+        dets += classes.get(kind).detect(x, fs, cfg.params_for(kind))
     dets.sort(key=lambda d: d.onset)
 
     if plot_dir:
@@ -75,9 +82,13 @@ def process(rec: Recording, cfg: Config, plot_dir: str | None = None,
         out = Path(plot_dir) / f"unit{rec.unit}"
         out.mkdir(parents=True, exist_ok=True)
         plot_file(x, fs, dets, str(out / f"{rec.stem}.png"), rec.stem)
-        ups = [d for d in dets if d.kind == "upcall"]
-        if ups:
-            plot_snippets(x, fs, ups, str(out / f"{rec.stem}_upcalls.png"), rec.stem)
+        for kind in cfg.kinds:
+            if kind == "transient":
+                continue  # far too many for snippet grids
+            ds = [d for d in dets if d.kind == kind]
+            if ds:
+                fmax = max(500.0, 1.5 * classes.get(kind).band[1])
+                plot_snippets(x, fs, ds, str(out / f"{rec.stem}_{kind}s.png"), rec.stem, fmax=fmax)
 
     return [annotate(rec, d, clock, gps.fix_t, gps.fix_lat, gps.fix_lon) for d in dets]
 
@@ -97,7 +108,9 @@ def read_csv(path: str | os.PathLike) -> list[dict]:
 
 
 def write_csv(rows: list[dict], path: str | os.PathLike) -> None:
+    """Detections in COLUMNS order, followed by any extra columns the rows carry (labels, queue notes, ...)."""
+    extra = list(dict.fromkeys(k for r in rows for k in r if k not in COLUMNS))
     with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=COLUMNS)
+        w = csv.DictWriter(f, fieldnames=COLUMNS + extra, restval="")
         w.writeheader()
         w.writerows(rows)

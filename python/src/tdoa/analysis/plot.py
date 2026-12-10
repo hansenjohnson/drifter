@@ -12,9 +12,8 @@ import numpy as np
 from matplotlib.patches import Rectangle
 from scipy import signal
 
+from . import classes
 from .detect import Detection, spectrogram_db
-
-COLORS = {"upcall": "#00e5ff", "transient": "#ff4081"}
 
 
 def _spec(x: np.ndarray, fs: float, fmax: float, decimate: int):
@@ -33,7 +32,7 @@ def plot_file(x: np.ndarray, fs: float, dets: Sequence[Detection], out: str, tit
     ax.pcolormesh(t, f, S, vmin=0, vmax=25, shading="auto", cmap="magma", rasterized=True)
     for d in dets:
         ax.add_patch(Rectangle((d.start / fs, d.f_low), (d.end - d.start) / fs, d.f_high - d.f_low,
-                               fill=False, lw=1, ec=COLORS.get(d.kind, "w")))
+                               fill=False, lw=1, ec=classes.color(d.kind)))
     ax.set(xlabel="Time in file (s)", ylabel="Frequency (Hz)", title=title, ylim=(0, fmax))
     fig.tight_layout()
     fig.savefig(out, dpi=80)
@@ -56,7 +55,7 @@ def plot_snippets(x: np.ndarray, fs: float, dets: Sequence[Detection], out: str,
         t = t + lo / fs
         ax.pcolormesh(t, f, S, vmin=0, vmax=25, shading="auto", cmap="magma", rasterized=True)
         ax.add_patch(Rectangle((d.start / fs, d.f_low), (d.end - d.start) / fs, d.f_high - d.f_low,
-                               fill=False, lw=1, ec=COLORS.get(d.kind, "w")))
+                               fill=False, lw=1, ec=classes.color(d.kind)))
         ax.axvline(d.onset / fs, color="w", lw=0.8, ls="--")
         ax.set_ylim(0, fmax)
         ax.set_title(f"{d.kind} {d.peak / fs:.2f}s  score {d.score:.1f}", fontsize=8)

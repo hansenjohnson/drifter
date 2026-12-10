@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import multiprocessing
 import os
 import sys
@@ -9,16 +10,18 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
 
 import pyqtgraph as pg
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSortFilterProxyModel, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSettings, QSortFilterProxyModel, Qt, QThread, QTimer,
+                            Signal)
 from PySide6.QtGui import QAction, QBrush, QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComboBox, QDoubleSpinBox,
-                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel,
+                               QFileDialog, QFormLayout, QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit,
                                QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
                                QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..analysis.detect import TransientParams, UpcallParams
+from ..analysis import classes
 from ..analysis.io import Recording, from_paths, scan
-from ..analysis.pipeline import COLUMNS, Config, process_safe, read_csv, write_csv
+from ..analysis.labels import LabelStore, labels_path
+from ..analysis.pipeline import Config, process_safe, read_csv, write_csv
 from ..analysis.session import Session
 from ..analysis.timing import METHODS, FileClock, file_clock
 from .mapview import MapView
@@ -66,6 +69,25 @@ CLOCK_HELP = {
 
 def clock_colour(method: str) -> QColor:
     return CLOCK_COLOURS.get(method.split("+")[0], METADATA_COLOUR)
+
+
+# Label column: the detector was right / found a different real sound / found noise / reviewer unsure
+LABEL_COLOURS = {"right": QColor(76, 175, 80, 110), "other": QColor(255, 193, 7, 110),
+                 "noise": QColor(244, 67, 54, 110), "unsure": QColor(158, 158, 158, 110)}
+
+
+def label_colour(d: dict) -> QColor | None:
+    lab = d.get("label") or ""
+    if not lab:
+        return None
+    if lab == d["kind"]:
+        return LABEL_COLOURS["right"]
+    return LABEL_COLOURS.get(lab, LABEL_COLOURS["other"])
+
+
+# Keys for labelling: 1-9 the sound classes in registry order, 0 noise, ? unsure
+LABEL_KEYS = {**{str(i): name for i, name in enumerate(list(classes.REGISTRY)[:9], 1)},
+              "0": classes.NOISE, "?": classes.UNSURE}
 
 
 # --- PPS clock worker ----------------------------------------------------------
@@ -124,7 +146,8 @@ class DetectWorker(QThread):
 # --- detections table --------------------------------------------------------
 
 class DetectionModel(QAbstractTableModel):
-    HEADERS = ["Unit", "Kind", "Onset (UTC)", "f low", "f high", "Score", "SNR dB", "File"]
+    HEADERS = ["Unit", "Kind", "Label", "Onset (UTC)", "f low", "f high", "Score", "SNR dB", "File"]
+    COL_LABEL = 2
 
     def __init__(self):
         super().__init__()
@@ -148,12 +171,22 @@ class DetectionModel(QAbstractTableModel):
     def data(self, idx, role=Qt.DisplayRole):
         d = self.rows[idx.row()]
         c = idx.column()
+        lab = d.get("label") or ""
         if role == Qt.DisplayRole:
-            return [d["unit"], d["kind"], utc(d["t_onset"], "%Y-%m-%d %H:%M:%S.%f")[:-3],
+            return [d["unit"], d["kind"], lab, utc(d["t_onset"], "%Y-%m-%d %H:%M:%S.%f")[:-3],
                     f'{d["f_low"]:.0f}', f'{d["f_high"]:.0f}', f'{d["score"]:.1f}', f'{d["snr_db"]:.1f}',
                     d["file"]][c]
         if role == Qt.UserRole:  # sort key
-            return [d["unit"], d["kind"], d["t_onset"], d["f_low"], d["f_high"], d["score"], d["snr_db"], d["file"]][c]
+            return [d["unit"], d["kind"], lab, d["t_onset"], d["f_low"], d["f_high"], d["score"], d["snr_db"],
+                    d["file"]][c]
+        if role == Qt.BackgroundRole and c == self.COL_LABEL:
+            col = label_colour(d)
+            return QBrush(col) if col else None
+        if role == Qt.ToolTipRole and c == self.COL_LABEL and d.get("label_notes"):
+            return d["label_notes"]
+
+    def row_changed(self, r: int) -> None:
+        self.dataChanged.emit(self.index(r, 0), self.index(r, self.columnCount() - 1))
 
 
 class DetectionFilter(QSortFilterProxyModel):
@@ -161,10 +194,13 @@ class DetectionFilter(QSortFilterProxyModel):
         super().__init__()
         self.kind = "upcall"
         self.min_score = 0.0
+        self.labelled = "any"  # any / unlabelled / labelled
         self.setSortRole(Qt.UserRole)
 
     def filterAcceptsRow(self, r, parent):
         d = self.sourceModel().rows[r]
+        if self.labelled != "any" and bool(d.get("label")) != (self.labelled == "labelled"):
+            return False
         return (self.kind == "all" or d["kind"] == self.kind) and d["score"] >= self.min_score
 
 
@@ -181,6 +217,8 @@ class MainWindow(QMainWindow):
         # in the background (ClockWorker)
         self.session = Session(compute_pps=False)
         self.detections: list[dict] = []
+        self.labels: LabelStore | None = None  # saved next to the loaded/exported detections CSV
+        self.settings = QSettings("drifter", "tdoa-gui")
         self.worker: DetectWorker | None = None
         self.clock_worker: ClockWorker | None = None
         self._clock_refresh = QTimer(self, singleShot=True, interval=1500)
@@ -205,10 +243,18 @@ class MainWindow(QMainWindow):
         sel_unit.activated.connect(self._select_shortcut)
 
         # detection controls
-        self.kind_up = QCheckBox("Upcalls", checked=True)
-        self.kind_tr = QCheckBox("Transients", checked=True)
-        self.up_thr = QDoubleSpinBox(decimals=1, minimum=0, maximum=50, value=UpcallParams.threshold)
-        self.tr_thr = QDoubleSpinBox(decimals=1, minimum=0, maximum=80, value=TransientParams.threshold_db, suffix=" dB")
+        # one check box and threshold per sound class that has a detector (tdoa.analysis.classes)
+        self.kind_boxes: dict[str, tuple[QCheckBox, QDoubleSpinBox | None]] = {}
+        for name in classes.detectors():
+            c = classes.get(name)
+            cb = QCheckBox(c.label, checked=True)
+            cb.setToolTip(c.description)
+            thr = None
+            if c.threshold_field:
+                lo, hi = c.threshold_range
+                thr = QDoubleSpinBox(decimals=1, minimum=lo, maximum=hi, suffix=c.threshold_suffix,
+                                     value=getattr(c.default_params(), c.threshold_field))
+            self.kind_boxes[name] = (cb, thr)
         self.clock = QComboBox()
         self.clock.addItems(["best", *METHODS])
         self.clock.setToolTip("How each file's samples are timed. 'best' uses the most accurate source "
@@ -224,11 +270,12 @@ class MainWindow(QMainWindow):
 
         form = QFormLayout()
         kinds = QHBoxLayout()
-        kinds.addWidget(self.kind_up)
-        kinds.addWidget(self.kind_tr)
+        for cb, _ in self.kind_boxes.values():
+            kinds.addWidget(cb)
         form.addRow("Detectors", kinds)
-        form.addRow("Upcall threshold", self.up_thr)
-        form.addRow("Transient threshold", self.tr_thr)
+        for name, (_, thr) in self.kind_boxes.items():
+            if thr is not None:
+                form.addRow(f"{classes.get(name).label} threshold", thr)
         form.addRow("Clock anchor", self.clock)
         det_box = QGroupBox("Detection")
         dl = QVBoxLayout(det_box)
@@ -274,10 +321,16 @@ class MainWindow(QMainWindow):
         self.det_table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeToContents)
         self.det_table.doubleClicked.connect(self._detection_activated)
         self.det_table.activated.connect(self._detection_activated)
+        self.det_table.selectionModel().currentRowChanged.connect(self._current_detection_changed)
         self.kind_filter = QComboBox()
-        for label, k in (("Upcalls", "upcall"), ("Transients", "transient"), ("All", "all")):
-            self.kind_filter.addItem(label, k)
+        for c in classes.REGISTRY.values():
+            self.kind_filter.addItem(c.label, c.name)
+        self.kind_filter.addItem("All", "all")
         self.kind_filter.currentIndexChanged.connect(self._filter_changed)
+        self.label_filter = QComboBox()
+        for text, k in (("Any", "any"), ("Unlabelled", "unlabelled"), ("Labelled", "labelled")):
+            self.label_filter.addItem(text, k)
+        self.label_filter.currentIndexChanged.connect(self._filter_changed)
         self.min_score = QDoubleSpinBox(decimals=1, minimum=0, maximum=100, value=0)
         self.min_score.valueChanged.connect(self._filter_changed)
         self.det_count = QLabel()
@@ -291,9 +344,12 @@ class MainWindow(QMainWindow):
         dh.addWidget(self.kind_filter)
         dh.addWidget(QLabel("Min score"))
         dh.addWidget(self.min_score)
+        dh.addWidget(QLabel("Labels"))
+        dh.addWidget(self.label_filter)
         dh.addWidget(self.det_count)
         dw.addLayout(dh)
         dw.addWidget(self.det_table)
+        dw.addLayout(self._label_bar())
 
         top = QSplitter(Qt.Horizontal)
         top.addWidget(self.map)
@@ -320,6 +376,7 @@ class MainWindow(QMainWindow):
                               (None, None, None),
                               ("Load detections CSV…", None, self.load_csv),
                               ("Export detections CSV…", QKeySequence.Save, self.export_csv),
+                              ("Save labels", None, self.save_labels),
                               (None, None, None),
                               ("Quit", QKeySequence.Quit, self.close)):
             if text is None:
@@ -434,11 +491,11 @@ class MainWindow(QMainWindow):
         self.spec.set_cursor(t0 + w / 2)
 
     def _fill_files(self) -> None:
-        counts: dict[str, int] = {}
+        counts: dict[str, dict[str, int]] = {}
         for d in self.detections:
-            if d["kind"] == "upcall":
-                counts[d["file"]] = counts.get(d["file"], 0) + 1
-        done = {d["file"] for d in self.detections}
+            c = counts.setdefault(d["file"], {})
+            c[d["kind"]] = c.get(d["kind"], 0) + 1
+        order = {k: i for i, k in enumerate(classes.REGISTRY)}
         self.files.setSortingEnabled(False)
         self.files.setRowCount(len(self.session.recordings))
         for i, r in enumerate(self.session.recordings):
@@ -450,7 +507,8 @@ class MainWindow(QMainWindow):
             vals = [r.unit, r.deployment, f"{r.number:03d}", utc(c.t0 if c else r.name_time),
                     f"{c.n_frames / c.fs:.1f}" if c else "", ch, "", "",
                     "yes" if r.gps_path.exists() else "no",
-                    f"{counts.get(r.stem, 0)} upcalls" if r.stem in done else ""]
+                    ", ".join(f"{n} {k}" for k, n in sorted(counts.get(r.stem, {}).items(),
+                                                            key=lambda kv: order.get(kv[0], 99)))]
             for j, v in enumerate(vals):
                 it = QTableWidgetItem(v)
                 if j == 0:
@@ -512,12 +570,15 @@ class MainWindow(QMainWindow):
         if not recs:
             QMessageBox.information(self, "Nothing selected", "Select one or more recordings with audio first.")
             return
-        kinds = tuple(k for k, cb in (("upcall", self.kind_up), ("transient", self.kind_tr)) if cb.isChecked())
+        kinds = tuple(k for k, (cb, _) in self.kind_boxes.items() if cb.isChecked())
         if not kinds:
             return
-        cfg = Config(kinds=kinds, upcall=UpcallParams(threshold=self.up_thr.value()),
-                     transient=TransientParams(threshold_db=self.tr_thr.value()),
-                     clock_method=self.clock.currentText())
+        params = {}
+        for k in kinds:
+            c, thr = classes.get(k), self.kind_boxes[k][1]
+            params[k] = (dataclasses.replace(c.default_params(), **{c.threshold_field: thr.value()})
+                         if thr is not None else c.default_params())
+        cfg = Config(kinds=kinds, params=params, clock_method=self.clock.currentText())
         stems = {r.stem for r in recs}
         self.detections = [d for d in self.detections if d["file"] not in stems]
         self.worker = DetectWorker(recs, cfg, self.session.carried_offsets())
@@ -545,6 +606,8 @@ class MainWindow(QMainWindow):
         self.cancel_b.setEnabled(False)
         self.worker = None
         self.detections.sort(key=lambda d: d["t_onset"])
+        if self.labels is not None:
+            self.labels.apply(self.detections)  # labels survive re-running the detector
         self._set_detections(self.detections)
         self._fill_files()
         if self.errors:
@@ -558,21 +621,34 @@ class MainWindow(QMainWindow):
     def _filter_changed(self, *_) -> None:
         self.det_proxy.kind = self.kind_filter.currentData() or "upcall"
         self.det_proxy.min_score = self.min_score.value()
+        self.det_proxy.labelled = self.label_filter.currentData() or "any"
         self.det_proxy.invalidateFilter()
-        self.det_count.setText(f"{self.det_proxy.rowCount()} shown / {len(self.detections)} total")
+        self._update_det_count()
+
+    def _update_det_count(self) -> None:
+        n_lab = sum(1 for d in self.detections if d.get("label"))
+        self.det_count.setText(f"{self.det_proxy.rowCount()} shown / {len(self.detections)} total, {n_lab} labelled")
 
     def load_csv(self) -> None:
         path, _ = QFileDialog.getOpenFileName(self, "Load detections", "", "CSV (*.csv)")
-        if not path:
-            return
+        if path:
+            self.load_detections(path)
+
+    def load_detections(self, path: str) -> None:
+        """Load a detections CSV (tdoa-detect output or a label queue) and its labels file, if any."""
         try:
             rows = [normalize(r) for r in read_csv(path)]
+            store = LabelStore(labels_path(path))
         except (KeyError, ValueError) as e:
             QMessageBox.warning(self, "Could not read detections", f"{path}\n{e!r}")
             return
+        store.apply(rows)
+        self.labels = store
         self.detections = sorted(rows, key=lambda d: d["t_onset"])
         self._set_detections(self.detections)
         self._fill_files()
+        self.label_status.setText(f"{len(store)} labels in {store.path.name}" if len(store)
+                                  else f"Labels will be saved to {store.path.name}")
 
     def export_csv(self) -> None:
         if not self.detections:
@@ -580,14 +656,149 @@ class MainWindow(QMainWindow):
             return
         path, _ = QFileDialog.getSaveFileName(self, "Export detections", "detections.csv", "CSV (*.csv)")
         if path:
-            write_csv([{k: d[k] for k in COLUMNS} for d in self.detections], path)
+            self.export_detections(path)
+
+    def export_detections(self, path: str) -> None:
+        write_csv(self.detections, path)  # keeps extra columns (labels, queue notes)
+        # labels follow the detections: from now on they are saved next to the exported CSV
+        new = LabelStore(labels_path(path))
+        for d in self.detections:
+            if d.get("label") or d.get("label_notes"):
+                new.set(d, d.get("label", ""), d.get("label_notes", ""), self.labeller.text())
+        new.save()
+        self.labels = new
+        self.label_status.setText(f"{len(new)} labels saved to {new.path.name}")
 
     # --- navigation ---------------------------------------------------------------
 
     def _detection_activated(self, idx) -> None:
-        d = self.det_model.rows[self.det_proxy.mapToSource(idx).row()]
+        self._show_detection(self.det_model.rows[self.det_proxy.mapToSource(idx).row()], play=False)
+
+    def _show_detection(self, d: dict, play: bool) -> None:
         a, b = detection_times(self.session, d)
         self.spec.center_on((a + b) / 2, cursor=a)
+        if play:
+            self.spec.play_unit_named(d["unit"])
+            self.spec.start_playback(a - 1.0, b + 1.0)
+
+    # --- labelling ------------------------------------------------------------------
+
+    def _label_bar(self) -> QHBoxLayout:
+        keys = "  ".join(f"<b>{k}</b> {classes.get(n).label if n in classes.REGISTRY else n}"
+                         for k, n in LABEL_KEYS.items())
+        help_ = QLabel(f"Label: {keys}  <b>⌫</b> clear  ·  <b>N</b>/<b>P</b> next/previous")
+        help_.setToolTip("Labels the selected detection and saves at once, next to the loaded detections CSV.\n"
+                         "A label equal to the detected kind means the detector was right.")
+        self.notes = QLineEdit(placeholderText="notes on the selected detection")
+        self.notes.setToolTip("Saved when you press Enter, leave the box, label, or move to another detection")
+        self.notes.returnPressed.connect(self._notes_entered)
+        self.notes.editingFinished.connect(self.commit_notes)
+        self._notes_for: dict | None = None  # the detection the notes box belongs to
+        self.labeller = QLineEdit(self.settings.value("labeller", ""), placeholderText="your name")
+        self.labeller.setMaximumWidth(110)
+        self.labeller.editingFinished.connect(lambda: self.settings.setValue("labeller", self.labeller.text()))
+        self.advance = QCheckBox("Advance", checked=True)
+        self.advance.setToolTip("Move to the next detection after labelling one")
+        self.autoplay = QCheckBox("Play", checked=True)
+        self.autoplay.setToolTip("Play each detection (from 1 s before to 1 s after) when moving with N/P")
+        self.label_status = QLabel()
+        for key, name in LABEL_KEYS.items():
+            QShortcut(QKeySequence(key), self, lambda n=name: self.label_current(n))
+        for key in (Qt.Key_Backspace, Qt.Key_Delete):  # only while the table has focus
+            sc = QShortcut(QKeySequence(key), self.det_table, lambda: self.label_current(""))
+            sc.setContext(Qt.WidgetShortcut)
+        QShortcut(QKeySequence("N"), self, lambda: self.step_detection(1))
+        QShortcut(QKeySequence("P"), self, lambda: self.step_detection(-1))
+        bar = QHBoxLayout()
+        bar.addWidget(help_, 1)
+        bar.addWidget(self.notes, 1)
+        for w in (QLabel("By"), self.labeller, self.advance, self.autoplay, self.label_status):
+            bar.addWidget(w)
+        return bar
+
+    def current_detection(self) -> tuple[int, dict] | None:
+        idx = self.det_table.currentIndex()
+        if not idx.isValid():
+            return None
+        r = self.det_proxy.mapToSource(idx).row()
+        return r, self.det_model.rows[r]
+
+    def _current_detection_changed(self, *_) -> None:
+        self.commit_notes()  # notes typed for the previous detection
+        cur = self.current_detection()
+        self._notes_for = cur[1] if cur else None
+        self.notes.setText(cur[1].get("label_notes", "") if cur else "")
+
+    def commit_notes(self) -> None:
+        """Save what is in the notes box to the detection it belongs to, if it changed."""
+        d = self._notes_for
+        text = self.notes.text().strip()
+        if d is None or self.labels is None or text == (d.get("label_notes") or ""):
+            return
+        r = next((i for i, row in enumerate(self.det_model.rows) if row is d), None)
+        if r is not None:  # None: the detections were replaced since
+            self._store_label(r, d, d.get("label", ""), text)
+
+    def _require_labels(self) -> bool:
+        if self.labels is None:
+            QMessageBox.information(self, "Labels need a CSV",
+                                    "Labels are saved next to a detections CSV. Load one (File → Load detections "
+                                    "CSV…), or export these detections first.")
+            return False
+        return True
+
+    def label_current(self, label: str) -> None:
+        cur = self.current_detection()
+        if cur is None or not self._require_labels():
+            return
+        self.commit_notes()
+        r, d = cur
+        proxy_row = self.det_table.currentIndex().row()
+        self._store_label(r, d, label, d.get("label_notes", "") if label else "")
+        if label and self.advance.isChecked():
+            if self.det_table.currentIndex().isValid():
+                self.step_detection(1)
+            else:  # the "Unlabelled" filter hid it: the next detection has moved up into its row
+                self.select_detection_row(proxy_row)
+
+    def _notes_entered(self) -> None:
+        cur = self.current_detection()
+        if cur is None or not self._require_labels():
+            return
+        r, d = cur
+        self._store_label(r, d, d.get("label", ""), self.notes.text().strip())
+        self.det_table.setFocus()
+
+    def _store_label(self, r: int, d: dict, label: str, notes: str) -> None:
+        self.labels.set(d, label, notes, self.labeller.text())
+        d["label"], d["label_notes"] = label, notes
+        self.save_labels()
+        self.det_model.row_changed(r)
+        self.spec.set_detections(self.detections)
+        self._update_det_count()
+
+    def save_labels(self) -> None:
+        if self.labels is None:
+            return
+        try:
+            self.labels.save()
+            self.label_status.setText(f"{len(self.labels)} labels saved")
+        except OSError as e:
+            QMessageBox.warning(self, "Could not save labels", f"{self.labels.path}\n{e}")
+
+    def step_detection(self, step: int) -> None:
+        cur = self.det_table.currentIndex()
+        self.select_detection_row((cur.row() + step) if cur.isValid() else 0)
+
+    def select_detection_row(self, row: int) -> None:
+        n = self.det_proxy.rowCount()
+        if not n:
+            return
+        idx = self.det_proxy.index(min(max(row, 0), n - 1), 0)
+        self.det_table.setCurrentIndex(idx)
+        self.det_table.scrollTo(idx)
+        self._show_detection(self.det_model.rows[self.det_proxy.mapToSource(idx).row()],
+                             play=self.autoplay.isChecked())
 
     def _file_activated(self, row: int, _col: int) -> None:
         r = self.files.item(row, 0).data(Qt.UserRole)
@@ -639,6 +850,7 @@ class MainWindow(QMainWindow):
             super().keyPressEvent(e)
 
     def closeEvent(self, e) -> None:
+        self.commit_notes()
         self.spec.stop_playback()
         self._stop_clock_worker()
         if self.worker:
