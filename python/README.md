@@ -35,6 +35,25 @@ Label summary (precision per kind, what each kind was labelled as, and precision
 uv run tdoa-labels report ../data/drone2/label_queue_ccb2026.csv
 ```
 
+## Simulation
+`tdoa-sim` simulates drifter recordings of a sound from a known position, for developing cross-correlation and localization with an exactly known answer. It writes `unit<N>.wav` per drifter and `truth.json` (true and reported positions, every arrival, and the true TDOAs).
+```
+uv run tdoa-sim --layout triangle --spacing 500 --source 200,300,10 --kind upcall --snr 10 \
+    --noise-dir ~/Documents/"Drifter field tests"/2026-04-20 --detections ../data/detections.csv --noise-level -60 \
+    --surface --water-depth 30 --gps-sigma 3 --clock-offset 0,0.0002,-0.0001 --seed 1 --out sim/ --plot
+```
+- **Sources:** a test-call shape (`--kind`, from `tdoa.common.testcalls`: upcall, gunshot, fin, humpback, rw_downsweep, rw_moan, sperm_click, click_train, tone, chirp), or a real sound cut from a recording (`--clip PATH:START:END[:FLO:FHI]`).
+- **Drifter-format output:** `--drifter-files --t0 1776705600` writes `unit<N>/dep_01/NNN-UNIT<N>-<time>.{wav,log,gps}` like the real drifters (split every `--file-s` seconds, mtimes and names from each unit's own clock, 1 Hz position fixes), so `tdoa-detect` and `tdoa-events` run on a simulated scene end to end.
+- **Paths:** the direct path, optionally a surface reflection (`--surface`) and a bottom reflection (`--water-depth`), with spherical spreading and a set sound speed (`--sound-speed`; about 1450 m/s in cold water).
+- **Errors:**
+  - per-unit clock offsets and sample-rate errors (`--clock-offset`, `--clock-ppm`), so `truth.json` also gives the TDOAs a perfect estimator would measure (`tdoa_apparent`)
+  - GPS position jitter (`--gps-sigma`)
+- **Noise:**
+  - white (`--white`), or random stretches of field recordings (`--noise-dir`, skipping stretches near upcalls in `--detections`)
+  - field noise levels vary by about 50 dB between units and over time, so `--noise-level` scales each stretch to the same RMS in the call's band; `--exclude-units 1` leaves out unit 1, whose hydrophone was probably not working on 2026-04-20
+  - `--snr` is the in-band SNR at the nearest drifter
+- **From Python:** `tdoa.analysis.sim.simulate()` returns a `Scene` with the audio, the noise-free signal and the arrivals, for Monte Carlo runs over seeds.
+
 ## Output columns
 | column | meaning |
 |---|---|
@@ -103,6 +122,8 @@ The `tdoa` package is split by where the code runs:
 - `classes.py`: the sound-class registry. Each class has a name, colour, frequency band, TDOA window and xcorr method, and optionally a detector with its parameters. The pipeline, CLI, plots and GUI are all built from it, so adding a class (or a detector for a label-only class such as `gunshot`) is one entry. The label vocabulary is the classes plus `noise` and `unsure`.
 - `labels.py`: manual labels stored next to a detections CSV (`<csv>.labels.csv`), and `tdoa-labels report`.
 - `pipeline.py`, `cli.py`, `plot.py`: batch processing, CSV output, review plots.
+- `xcorr.py`: TDOA between pairs of drifters by generalized cross-correlation (`cc`, `phat`, `scot`, `envelope`, and `whiten`/`ml`, which are prewhitened by each drifter's noise spectrum from a noise-only stretch before the call; `whiten` is the recommended default, as it notches out steady tones such as boat engine lines), limited to physically possible lags, with quality metrics (normalized peak, peak-to-sidelobe ratio) and a closure check for triplets. `scripts/xcorr_benchmark.py` compares the methods on simulated scenes, per sound class (`--classes`) and window (`--window aligned|common|fixed`).
+- `sim.py`: simulated recordings with known geometry, echoes, clock errors and real or white noise (`tdoa-sim`, see Simulation).
 
 ## Timing
 Each file's samples are mapped to GPS time by a linear clock (`tdoa.analysis.timing.FileClock`: time of sample 0 plus the true sample rate). `--clock best` (the default, also in the GUI) uses the most accurate source available for each file:

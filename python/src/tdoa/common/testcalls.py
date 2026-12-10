@@ -9,6 +9,10 @@ reception, detection and TDOA end to end without whales:
   humpback  humpback song unit: ~350 Hz harmonic tone with vibrato, 1.5 s
   tone      steady tone (default 1 kHz), e.g. a beep every second to hear the stream drop out
   chirp     linear sweep f0 -> f1
+  rw_downsweep  right whale downsweep: 200 -> 100 Hz in 1 s, 2nd harmonic
+  rw_moan   right whale moan: tonal 110 -> 130 Hz over 1.5 s, slow 3 Hz wobble, 4 harmonics
+  sperm_click   sperm whale click: ~0.2 ms broadband pulse (2-15 kHz) and 3 decaying sub-pulses 4 ms apart
+  click_train   sperm clicks every ~0.7 s (fixed small jitter) for 4 s
 
 Each call is defined in continuous time, so it can be evaluated at the exact GPS times of the
 stream's samples: every buoy places its occurrences at the same instants, plus an optional delay
@@ -32,7 +36,8 @@ from functools import lru_cache
 
 import numpy as np
 
-KINDS = ("upcall", "gunshot", "fin", "humpback", "tone", "chirp")
+KINDS = ("upcall", "gunshot", "fin", "humpback", "tone", "chirp", "rw_downsweep", "rw_moan", "sperm_click",
+         "click_train")
 DEFAULTS = {  # kind: (duration s, f0 Hz, f1 Hz)
     "upcall": (1.0, 100.0, 200.0),
     "gunshot": (0.02, 80.0, 3000.0),
@@ -40,7 +45,14 @@ DEFAULTS = {  # kind: (duration s, f0 Hz, f1 Hz)
     "humpback": (1.5, 350.0, 350.0),
     "tone": (0.5, 1000.0, 1000.0),
     "chirp": (2.0, 100.0, 1000.0),
+    "rw_downsweep": (1.0, 200.0, 100.0),
+    "rw_moan": (1.5, 110.0, 130.0),
+    "sperm_click": (0.015, 2000.0, 15000.0),
+    "click_train": (4.0, 2000.0, 15000.0),
 }
+IMPULSIVE = ("gunshot", "sperm_click", "click_train")  # no fade in/out
+CLICK_INTERVAL_S = 0.7
+CLICK_JITTER_S = (0.0, 0.021, -0.013, 0.008, -0.024, 0.017, -0.006, 0.012, -0.019, 0.004)  # repeats
 SOUND_SPEED = 1500.0  # m/s in seawater
 
 
@@ -49,8 +61,36 @@ def _sweep_phase(tau: np.ndarray, d: float, f0: float, f1: float, p: float = 1.0
     return f0 * tau + (f1 - f0) * d * (tau / d) ** (p + 1) / (p + 1)
 
 
+def _click(t: np.ndarray, f0: float, f1: float) -> np.ndarray:
+    """A sperm whale click from t = 0: a short broadband pulse and three decaying sub-pulses 4 ms apart."""
+    fs = np.geomspace(f0, f1, 10)
+    y = np.zeros_like(t)
+    for k, a in enumerate((1.0, 0.5, 0.25, 0.12)):
+        tk = t - 0.004 * k
+        on = tk >= 0
+        tk = np.where(on, tk, 0.0)
+        y += a * on * sum(np.sin(2 * np.pi * f * tk + 1.3 * i) for i, f in enumerate(fs)) * np.exp(-tk / 2e-4)
+    return y
+
+
 def _raw(kind: str, t: np.ndarray, d: float, f0: float, f1: float) -> np.ndarray:
-    if kind == "upcall":
+    if kind == "rw_downsweep":
+        ph = _sweep_phase(t, d, f0, f1, p=0.8)
+        y = np.sin(2 * np.pi * ph) + 0.25 * np.sin(4 * np.pi * ph)
+    elif kind == "rw_moan":
+        ph = _sweep_phase(t, d, f0, f1) + (3.0 / (2 * np.pi * 1.5)) * (1 - np.cos(2 * np.pi * 1.5 * t))
+        y = sum(a * np.sin(2 * np.pi * k * ph) for k, a in ((1, 1.0), (2, 0.5), (3, 0.3), (4, 0.15)))
+    elif kind == "sperm_click":
+        y = _click(t, f0, f1)
+    elif kind == "click_train":
+        y = np.zeros_like(t)
+        for n in range(int(d / CLICK_INTERVAL_S) + 1):
+            tn = n * CLICK_INTERVAL_S + CLICK_JITTER_S[n % len(CLICK_JITTER_S)]
+            if 0 <= tn < d - 0.015:
+                near = np.abs(t - tn - 0.008) < 0.012  # only evaluate around each click
+                if near.any():
+                    y[near] += _click(t[near] - tn, f0, f1)
+    elif kind == "upcall":
         ph = _sweep_phase(t, d, f0, f1, p=1.3)  # rises a little faster towards the end
         y = np.sin(2 * np.pi * ph) + 0.3 * np.sin(4 * np.pi * ph)
     elif kind == "chirp":
@@ -69,7 +109,7 @@ def _raw(kind: str, t: np.ndarray, d: float, f0: float, f1: float) -> np.ndarray
     else:
         raise ValueError(f"unknown call kind {kind!r}; choose from {', '.join(KINDS)}")
     ramp = min(0.1 * d, 0.05)
-    if kind != "gunshot" and ramp > 0:
+    if kind not in IMPULSIVE and ramp > 0:
         y = y * np.clip(t / ramp, 0, 1) * np.clip((d - t) / ramp, 0, 1)
     return y
 

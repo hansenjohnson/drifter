@@ -83,6 +83,7 @@ Code lives in `python/src/tdoa/{gui,analysis,receive}` and `r/`.
 - **Field test GUI (`tdoa-fieldtest`):** for range and link testing. It receives the drifters directly with the laptop's own radio adapter. It shows live spectrograms, link quality and distance, and can change link settings and schedule test calls. `tdoa-linkreport` summarizes its `metrics.csv` (or the base station's) by distance.
 - **Analysis:**
   - `tdoa-detect` finds whale calls in the recovered recordings and times each one to GPS from the PPS channel or the `.tim` timestamps.
+  - `tdoa-sim` simulates recordings of a sound from a known position, with real field noise, for developing TDOA localization against a known answer.
   - The review GUI (`tdoa-gui`) shows aligned spectrograms from several drifters next to their positions.
   - The R scripts summarize deployments.
 

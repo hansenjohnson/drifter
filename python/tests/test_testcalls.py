@@ -35,7 +35,9 @@ def test_levels_tones_and_broadband_gunshot():
     for kind in T.KINDS:
         s = T.TestSchedule(kind, start=T0, level_db=-20)
         t = T0 + np.arange(0, s.duration + 0.1, 1 / 44100.0)
-        assert abs(np.abs(s.render(t)).max() - 0.1) < 0.005, kind
+        # clicks peak at up to 15 kHz: sampled at 44.1 kHz, the true peak can fall between samples
+        tol = 0.02 if kind in ("sperm_click", "click_train") else 0.005
+        assert abs(np.abs(s.render(t)).max() - 0.1) < tol, kind
     t = np.arange(0, 0.5, 1 / FS)
     assert abs(inst_freq(T.waveform("tone", t, 0.5, 600, 600), FS) - 600) < 5
     # humpback: harmonic stack with a ~350 Hz fundamental

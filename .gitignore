@@ -15,6 +15,7 @@ wrk
 data/map/
 data/rangetest-*/
 data/drone2/
+data/xcorr_benchmark*
 
 # Python bytecode (tests import drifter/recorder.py)
 __pycache__/
