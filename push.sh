@@ -16,7 +16,8 @@
 # first and reboots the Pi if needed. On units with the wfb-ng radio installed it also copies
 # the buoy key (~/.config/drifter/wfb/drone.key) and enables wfb-tx and stream. It also enables
 # net-backup.service and backs up the Pi's network profiles, which are restored at boot if a power
-# cut wipes them (net-backup.sh). It authorizes the base station's ssh key (~/.config/drifter/base.pub,
+# cut wipes them (net-backup.sh), and led.service, the status light, where SPI is on (provision.sh
+# turns it on). It authorizes the base station's ssh key (~/.config/drifter/base.pub,
 # from push-base.sh), so the base station's web app can change settings. deploy.env, the web app's
 # per-drifter settings, is left alone.
 
@@ -28,13 +29,13 @@ REPO="$(cd "$(dirname "$0")" && pwd)"
 # repo paths; on the Pi they all go in REMOTE_DIR
 FILES=(drifter/deploy.sh drifter/recorder.py drifter/provision.sh drifter/net-backup.sh
        drifter/systemd/deploy.service drifter/systemd/stream.service
-       drifter/systemd/wfb-tx.service drifter/systemd/net-backup.service
+       drifter/systemd/wfb-tx.service drifter/systemd/net-backup.service drifter/systemd/led.service
        radio/install-wfb.sh radio/wfb-setup.sh radio/wfb-tx.sh radio/wfb-power.sh radio/wfb-radio.sh)
 SOURCES=(drifter radio python/src)  # for the -dirty warning
 WFB_KEY="$HOME/.config/drifter/wfb/drone.key"   # buoy key for the wfb-ng link (wfb_keygen)
 BASE_PUB="$HOME/.config/drifter/base.pub"       # the base station's ssh key (push-base.sh fetches it)
 
-usage() { sed -n '2,21p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
+usage() { sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit "${1:-0}"; }
 
 RESTART=1
 PROVISION=0
@@ -138,8 +139,15 @@ sudo install -m 644 stream.service /etc/systemd/system/stream.service
 [ -f stream.env ] || echo "STREAM_DEST=127.0.0.1:5600" > stream.env
 sudo install -m 644 wfb-tx.service /etc/systemd/system/wfb-tx.service
 sudo install -m 644 net-backup.service /etc/systemd/system/net-backup.service
+sudo install -m 644 led.service /etc/systemd/system/led.service
 sudo systemctl daemon-reload
 sudo systemctl enable --quiet deploy.service net-backup.service
+# the status light needs SPI (harmless without an LED connected)
+if grep -qx 'dtparam=spi=on' /boot/firmware/config.txt; then
+    sudo systemctl enable --quiet led.service
+else
+    echo "SPI is off, so the status light is not enabled; use ./push.sh --provision"
+fi
 # back up the network profiles (Wi-Fi passwords), restored at boot if a power cut wipes them
 sudo ./net-backup.sh
 # units with the radio stream from boot: wfb_tx, and stream_tx feeding it
@@ -172,13 +180,13 @@ EOF
         echo "Restarting deploy.service (waiting a few seconds for the startup log)..."
         ssh "${SSH_OPTS[@]}" "$dest" bash -s <<EOF
 sudo systemctl restart deploy.service
-# restart the radio link and streaming too where they are enabled, so they run the new code
-for s in wfb-tx stream; do
+# restart the radio link, streaming and status light too where they are enabled, so they run the new code
+for s in wfb-tx stream led; do
     if systemctl is-enabled --quiet \$s 2>/dev/null; then sudo systemctl restart \$s; fi
 done
 sleep 8
 systemctl --no-pager --lines=0 status deploy.service || true
-for s in wfb-tx stream; do
+for s in wfb-tx stream led; do
     if systemctl is-enabled --quiet \$s 2>/dev/null; then echo "\$s: \$(systemctl is-active \$s)"; fi
 done
 echo

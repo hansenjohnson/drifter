@@ -33,6 +33,27 @@ Recording the GPS pulse-per-second alongside the hydrophone gives a GPS time mar
 - Note that `ADC_GAIN` and `PPS_GAIN` are mixer steps, not dB: the PCM1863 preamp gain is -12 dB + 0.5 dB × value (range 0–104, i.e. -12 to +40 dB). So `ADC_GAIN="48"` is +12 dB, `PPS_GAIN="0"` is -12 dB (the minimum), and 24 is 0 dB. Check with `amixer -D sysdefault cget name='ADC Capture Volume'` (`dBscale-min=-12.00dB,step=0.50dB`).
 - Bench test for crosstalk: record with the hydrophone gain at its deployment setting and look for a 1 Hz click in channel 1. If present, lower the PPS level or add a small capacitor across the 100 Ω resistor to soften the edge.
 
+### Status light (optional)
+One addressable RGB LED ([SparkFun COM-12877](https://www.sparkfun.com/led-rgb-addressable-pth-8mm-diffused-5-pack.html)) shows the drifter's state; [drifter/README.md](../drifter/README.md) lists the colours. Parts: the LED, a 1N4148 diode, a 10 µF ceramic capacitor and a 330 Ω resistor.
+
+```
+Pi 5V (pin 2 or 4) --|>|--+-- LED VDD (leg 2)
+                  1N4148  |
+                        10 µF  (at the LED's legs)
+                          |
+GND (pin 20) -------------+-- LED GND (leg 3, the longest)
+GPIO10 (pin 19) -- 330 Ω ---- LED DIN (leg 1)
+                              LED DOUT (leg 4): not connected
+```
+
+- The diode's band faces the LED. It lowers the LED's supply to about 4.3 V, so that the Pi's 3.3 V data signal should count as high. The margin is small, and the datasheets give no threshold: if colours are wrong or flashes are missed, drive DIN through a 74AHCT125 on 5 V instead and leave out the diode.
+- Wire it with the power off, and keep the wires away from the hydrophone input, its supply and the PPS tap.
+- `provision.sh` turns on SPI (`dtparam=spi=on`) and `push.sh` enables `led.service`.
+- Test on the Pi, from `/home/admin/drifter` (the tests stop `led.service` and start it again afterwards):
+  - `PYTHONPATH=py python3 -m tdoa.drifter.led --test colors` names each colour as it shows it. SparkFun's two datasheets for this LED describe different chips: if it is wrong or dark, try `--timing apa106`; if red and green are swapped, `--order grb`. Put what works in `led.env`, e.g. `LED_ARGS=--timing apa106`.
+  - `--test states` shows each status pattern.
+  - `--test off`, `--test flash` and `--test steady` hold the LED for comparing noise in recordings, with `--color` and `--seconds`. Do this at deployment gain with the hydrophone connected before using the light in the field.
+
 ## Float parts list
 
 - 5' of 1" schedule 80 PVC pipe
@@ -108,6 +129,9 @@ dtoverlay=hifiberry-adc
 dtoverlay=pps-gpio,gpiopin=4
 init_uart_baud=9600
 enable_uart=1
+
+# SPI, for the status light
+dtparam=spi=on
 ```
  
  - Reboot 

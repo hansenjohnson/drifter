@@ -61,9 +61,10 @@ before=$(md5sum < "$CONFIG")
 # Deactivate the native sound cards so the HiFiBerry is the only one
 sed -i -E 's/^[[:space:]]*dtparam=audio=on/# dtparam=audio=on/' "$CONFIG"
 sed -i -E '/^[[:space:]]*dtoverlay=vc4-kms-v3d/{/noaudio/!s/[[:space:]]*$/,noaudio/}' "$CONFIG"
-# HiFiBerry ADC, PPS on GPIO 4 (not 18 as in the online tutorial) and the GPS UART
+# HiFiBerry ADC, PPS on GPIO 4 (not 18 as in the online tutorial), the GPS UART, and SPI for the
+# status light (GPIO 10)
 need=()
-for line in "dtoverlay=hifiberry-adc" "dtoverlay=pps-gpio,gpiopin=4" "init_uart_baud=9600" "enable_uart=1"; do
+for line in "dtoverlay=hifiberry-adc" "dtoverlay=pps-gpio,gpiopin=4" "init_uart_baud=9600" "enable_uart=1" "dtparam=spi=on"; do
     grep -qxF "$line" "$CONFIG" || need+=("$line")
 done
 if [ ${#need[@]} -gt 0 ]; then
@@ -189,7 +190,7 @@ fi
 echo "== Folders and groups"
 install -d -o "$DRIFTER_USER" -g "$DRIFTER_USER" "/home/$DRIFTER_USER/drifter"
 mkdir -p /external/drifter
-usermod -aG audio "$DRIFTER_USER"
+usermod -aG audio,spi "$DRIFTER_USER"
 echo "  ok"
 
 echo
@@ -209,6 +210,7 @@ check "PPS device /dev/pps0" "[ -e /dev/pps0 ]"
 check "GPS serial port /dev/serial0" "[ -e /dev/serial0 ]"
 check "gpsd running" "systemctl is-active gpsd.service"
 check "chrony running" "systemctl is-active chrony.service"
+check "SPI device /dev/spidev0.0 (status light)" "[ -e /dev/spidev0.0 ]"
 check "python3-alsaaudio importable" "python3 -c 'import alsaaudio'"
 echo
 if chronyc sources | grep -q '^#\* *PPS'; then

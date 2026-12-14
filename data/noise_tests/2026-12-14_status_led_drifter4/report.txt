@@ -1,0 +1,89 @@
+Status LED noise test, drifter4, 2026-12-14 14:49-15:00 UTC, hydrophone in air on the bench, ADC_GAIN 48 (+12 dB), no radio adapter.
+8 rounds of shuffled 15 s phases: off, steady green, steady white, random white flashes, white at half brightness (PWM).
+Recordings: drifter4 dep_03 files 004-006. led_phases.py ran on the Pi; analyse.py and closer.py on the laptop.
+
+phases spanning a file boundary, dropped: [('white', 0), ('green', 3), ('flash', 7)]
+
+level in dBFS, off; then difference from off in the same round: mean +- standard error (dB)
+        band     off          green          white          flash            dim
+   10-50       -58.0   -0.22 +-1.09  -0.94 +-0.94  -0.97 +-1.07  -0.04 +-1.13
+   50-400      -63.5   -0.58 +-0.46  -0.83 +-0.34  -0.87 +-0.52  -0.46 +-0.61
+  400-1000     -92.5   -0.03 +-0.06  -0.08 +-0.04  -0.17 +-0.04  -0.09 +-0.05
+ 1000-4000     -86.0   +0.02 +-0.03  +0.02 +-0.02  -0.02 +-0.02  +0.00 +-0.02
+ 4000-10000    -83.1   +0.01 +-0.01  -0.00 +-0.01  -0.01 +-0.01  -0.01 +-0.01
+10000-20000    -81.5   -0.02 +-0.01  -0.02 +-0.01  -0.00 +-0.01  -0.01 +-0.01
+
+spread of off between rounds (dB): ['10-50: 2.07', '50-400: 7.67', '400-1000: 0.12', '1000-4000: 0.04', '4000-10000: 0.01', '10000-20000: 0.01']
+
+lines that rise with the LED (each round's phase vs the same round's off; consistent in all rounds)
+green: 0 
+white: 0 
+flash: 0 
+dim: 0 
+
+298 flashes, on for 100.6 ms. Averaged click, peak in dBFS within 0-130 ms (control: random times, LED off; 20 draws)
+  20-400 Hz: n=297 flash -76.7  control -73.4 (max -69.2)  at 28.5 ms; ordinary noise rms -56.6
+  400-4000 Hz: n=297 flash -100.0  control -98.6 (max -96.5)  at 101.0 ms; ordinary noise rms -85.6
+  4000-20000 Hz: n=297 flash -93.8  control -92.4 (max -90.4)  at 59.1 ms; ordinary noise rms -79.4
+
+[exited with code 0]
+
+=== closer.py
+level per phase in time order, dBFS: 70-190 Hz excluding 1 Hz around n x 60, and at the bumps
+ t(s)  phase rnd  80-95  120-135  165-180  200-400
+   16  green 0    -88.6   -92.8  -106.5   -97.0
+   31    dim 0    -88.3   -92.0  -104.8   -97.1
+   47  flash 0    -88.7   -92.2  -106.7   -96.5
+   62    off 0    -88.4   -91.7  -106.2   -96.5
+   78    dim 1    -88.2   -91.8  -105.1   -95.5
+   93  flash 1    -87.1   -92.6  -105.6   -96.5
+  109    off 1    -83.9   -91.6  -106.6   -96.3
+  124  green 1    -89.3   -92.1  -105.8   -96.4
+  140  white 1    -90.9   -92.5  -106.2   -95.6
+  155    off 2    -90.1   -92.1  -106.3   -96.7
+  171  white 2    -88.3   -90.9  -105.9   -96.7
+  186    dim 2    -77.4   -85.8  -100.8   -96.1
+  202  flash 2    -82.4   -88.1  -104.7   -96.7
+  218  green 2    -85.1   -90.9  -106.0   -96.9
+  233    dim 3    -87.9   -91.7  -105.6   -96.5
+  249  flash 3    -91.5   -91.5  -106.4   -96.5
+  264  white 3    -89.9   -91.7  -106.1   -96.4
+  280    off 3    -81.6   -89.0  -105.6   -96.3
+  311    dim 4    -77.7   -89.4  -105.8   -97.0
+  326  flash 4    -76.5   -89.7  -105.5   -96.8
+  342  white 4    -75.6   -88.8  -105.3   -96.7
+  357    off 4    -74.9   -89.7  -105.7   -96.9
+  373  green 4    -74.3   -88.0  -104.9   -96.6
+  388  flash 5    -75.0   -90.0  -105.4   -96.9
+  404  green 5    -74.6   -89.3  -105.0   -96.6
+  420    dim 5    -75.0   -89.7  -104.8   -96.3
+  435    off 5    -74.3   -90.1  -104.4   -96.7
+  451  white 5    -74.2   -87.9  -104.2   -96.0
+  466  green 6    -78.9   -90.8  -106.1   -97.2
+  482  flash 6    -90.2   -91.4  -105.8   -97.1
+  498    off 6    -89.1   -90.6  -104.7   -96.4
+  513    dim 6    -79.9   -84.9   -98.8   -95.7
+  529  white 6    -82.7   -88.9  -102.5   -96.7
+  544    off 7    -84.9   -89.4  -105.3   -96.9
+  560    dim 7    -86.6   -90.1  -105.7   -97.0
+  575  white 7    -89.0   -90.6  -105.7   -96.9
+  606  green 7    -81.8   -88.3  -102.6   -94.3
+dim | 80-95: median -1.17, 3/8 up; 120-135: median +0.06, 4/8 up; 165-180: median +0.71, 5/8 up; 200-400: median +0.11, 4/8 up
+white | 80-95: median -0.70, 3/7 up; 120-135: median +0.90, 4/7 up; 165-180: median +0.38, 5/7 up; 200-400: median -0.01, 3/7 up
+green | 80-95: median +0.66, 4/7 up; 120-135: median +0.83, 4/7 up; 165-180: median +0.24, 4/7 up; 200-400: median -0.06, 3/7 up
+flash | 80-95: median -1.04, 1/7 up; 120-135: median -0.54, 3/7 up; 165-180: median -0.45, 3/7 up; 200-400: median -0.17, 3/7 up
+
+narrow lines in LED phases, median over rounds, >= 5 dB above both off and neighbouring bins, 20 Hz-22 kHz
+  0.1 Hz: green: 583 20.6 41.7 42.6 45.2 48.5 52.1 56.2 58.5 | white: 507 58.6 59.0 68.8 78.7 102.4 102.5 104.9 128.4 | dim: 192 26.1 29.4 45.0 45.1 45.2 58.6 61.0 69.9
+  0.5 Hz: green: 4 90.0 90.5 115.5 161.5 | white: 0  | dim: 0 
+  2.0 Hz: green: 1 90.0 | white: 0  | dim: 0 
+  10.0 Hz: green: 0  | white: 0  | dim: 0 
+
+detectable tone (dBFS rms): 100 Hz -93; 150 Hz -109; 250 Hz -117; 430 Hz -117; 1000 Hz -116; 3000 Hz -118; 8000 Hz -117; 
+
+flash click, inverse-variance weighted
+  20-60 Hz: flash -83.8 dBFS, control -79.4 (range -84.4 to -73.7)
+  60-200 Hz: flash -92.9 dBFS, control -92.4 (range -95.7 to -88.5)
+  200-400 Hz: flash -113.4 dBFS, control -112.9 (range -115.4 to -109.6)
+  400-4000 Hz: flash -100.1 dBFS, control -99.0 (range -100.1 to -97.6)
+  4000-20000 Hz: flash -93.8 dBFS, control -92.7 (range -94.0 to -90.6)

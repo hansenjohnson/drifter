@@ -1,0 +1,20 @@
+[Unit]
+Description=Drifter status light (tdoa.drifter.led)
+# independent of deploy and stream, so it can show that they have failed
+
+[Service]
+Environment=PYTHONPATH=/home/admin/drifter/py
+# optional LED_ARGS in led.env, e.g. LED_ARGS=--timing apa106
+Environment=LED_ARGS=
+EnvironmentFile=-/home/admin/drifter/led.env
+ExecStart=/usr/bin/python3 -m tdoa.drifter.led $LED_ARGS
+# the LED keeps its last colour: turn it off if the service was killed mid-flash
+ExecStopPost=-/usr/bin/python3 -m tdoa.drifter.led $LED_ARGS --off
+Restart=always
+RestartSec=10
+# recording comes first
+Nice=10
+User=admin
+
+[Install]
+WantedBy=multi-user.target

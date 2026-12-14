@@ -70,6 +70,19 @@ The GPS HAT supplies position and a pulse-per-second (PPS) signal. gpsd reads th
 ### Radio link: wfb-ng
 `radio/wfb-tx.sh` (started by `wfb-tx.service`) puts the radio adapter into monitor mode and runs `wfb_tx`. `wfb_tx` takes stream_tx's packets and broadcasts them with forward error correction, so short dropouts don't lose audio. Each drifter uses its unit number as its radio port, so the base station can tell the drifters apart. The link is one-way: settings changes and restarts reach the drifter over ordinary Wi-Fi and ssh instead. `radio/wfb-radio.sh` and `radio/wfb-power.sh` adjust the channel, power and error correction.
 
+### Status light
+`tdoa.drifter.led` (started by `led.service`) flashes an RGB LED to show the drifter's state. It reads the recorder's state file and chrony itself, so it works without streaming, and judges the recording the same way the base station does.
+
+| Light | Meaning |
+|---|---|
+| Green, 1 flash every ~5 s | Recording to the drive, clock locked to PPS |
+| Blue, 1 flash every ~5 s | Recording to the drive, clock not locked to PPS |
+| Yellow, 2 flashes every ~5 s | Recording to the SD card, or a problem with the drive |
+| Red, about twice a second | Not recording (also for a few seconds at boot) |
+| Dark or steady | No power, or the Pi or the service has hung |
+
+Colours are only ever fully on or off, and flashes come at random intervals, to keep the light out of the recordings and out of TDOA. `python3 -m tdoa.drifter.led --status` prints what it should show and why; `--test` drives the LED by hand. See [docs/setup.md](../docs/setup.md) for wiring and testing.
+
 ### Setup and housekeeping
 | File | Role |
 |---|---|
