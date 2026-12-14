@@ -75,6 +75,7 @@ class UnitSpectrogram:
         self.written = 0
         self.lock = threading.Lock()
         self.clock: str | None = None  # how the latest columns were timed
+        self.block_time = 0.0          # the latest block's first sample, on this time axis (audio.UnitAudio)
         self.session: int | None = None
         self.next_index: int | None = None
         self.fs = 0.0
@@ -104,7 +105,7 @@ class UnitSpectrogram:
                 self.anchor = None
             self.session, self.fs = b.session, b.fs
             self.buf, self.valid, self.buf_index = np.zeros(0, np.float32), np.zeros(0, bool), b.sample_index
-        t0 = self._block_time(b)
+        t0 = self.block_time = self._block_time(b)
         x = np.asarray(b.samples, np.float32)
         self.buf = np.concatenate([self.buf, x])
         self.valid = np.concatenate([self.valid, np.full(x.size, bool(b.valid))])

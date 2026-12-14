@@ -279,6 +279,27 @@ def test_audio_websocket(hub):
         assert wait_for(lambda: hub.summary("7")["listeners"] == 0)
 
 
+def test_audio_by_time(hub):
+    from tdoa.base import audio as AU
+    with TestClient(A.create_app(hub, background=False)) as client:
+        t = time.time()
+        p = AU.unpack(client.get("/api/audio/2", params={"start": t, "end": t + 2}).content)
+        assert p.latest == 0 and p.pcm.size == 0  # expected, never heard
+        send(hub.port, audio_packets(2.0))
+        assert wait_for(lambda: (hub.audio_latest("7") or 0) > t)
+        r = client.get("/api/audio/7", params={"start": t, "end": t + 10})
+        assert r.status_code == 200 and r.headers["content-type"] == "application/octet-stream"
+        p = AU.unpack(r.content)
+        assert p.fs == 8820 and p.valid > 4000 and p.end == p.latest
+        assert np.abs(p.pcm).max() > 16000  # the 500 Hz tone at half scale
+        assert client.get("/api/audio/9", params={"start": 0, "end": 1}).status_code == 404
+        assert client.get("/api/audio/7", params={"start": 0, "end": 60}).status_code == 400
+        with client.websocket_connect("/ws/spectrogram") as ws:
+            ws.receive_json()
+            ends = {u["unit"]: u["audio_end"] for u in ws.receive_json()["units"]}
+            assert ends["2"] is None and ends["7"] == hub.audio_latest("7")
+
+
 def test_spectrogram_websocket_and_history(hub):
     from tdoa.base import spectro as SP
     with TestClient(A.create_app(hub, background=False)) as client:

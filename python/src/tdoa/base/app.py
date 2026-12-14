@@ -8,9 +8,11 @@ second as the field test GUI records: see hub.py) and serves, at http://drifterb
   /unit/<U>    one buoy: details, live audio, test calls and restarts
   /config      system configuration: the radio channel (every buoy and the base station), each buoy's
                radio power, link profile and hydrophone gain, the base station's Wi-Fi networks (synced
-               to every buoy) and its hotspot (/settings redirects here)
+               to every buoy) and its hotspot (/settings redirects here); the simulated audio feed
+  /listen      every buoy's live spectrogram and audio, with the last hour to scroll back through and replay
   /map         the base station and the buoys on a map (offline: the base map from map-setup.sh)
-JSON under /api/, live audio as int16 PCM on the websocket /ws/audio/<U>.
+JSON under /api/, live audio as int16 PCM on the websocket /ws/audio/<U>; spectrograms and the last
+hour's audio by time under /api/spectrogram/<U> and /api/audio/<U>.
 """
 
 from __future__ import annotations
@@ -32,6 +34,7 @@ from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from ..common import status as S
+from . import audio as A
 from . import control, spectro, wifi
 from .hub import Hub
 
@@ -331,7 +334,7 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
         finally:
             hub.unlisten(unit, lst)
 
-    # --- Spectrograms (the real-time listening page) -----------------------------------
+    # --- Spectrograms and audio by time (the real-time listening page) -----------------
 
     @app.get("/api/spectrogram/{unit}")
     async def get_spectrogram(unit: str, start: float, end: float):
@@ -341,17 +344,43 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
             raise HTTPException(400, "end must be after start, at most 120 s later")
         return Response(hub.spectrogram(unit, start, end), media_type="application/octet-stream")
 
+    @app.get("/api/audio/{unit}")
+    async def get_audio(unit: str, start: float, end: float):
+        """The unit's audio from start to end (POSIX s), or to the latest there is: audio.pack's binary format."""
+        known(unit)
+        if not end > start or end - start > A.MAX_PIECE_S:
+            raise HTTPException(400, f"end must be after start, at most {A.MAX_PIECE_S:.0f} s later")
+        return Response(hub.audio_range(unit, start, end), media_type="application/octet-stream")
+
+    # --- The simulated audio feed (simulate.py) -----------------------------------------
+
+    @app.get("/api/simulation")
+    async def get_simulation():
+        units = [u for u in hub.units() if hub.simulated(u)]
+        return {"on": bool(units), "units": units}
+
+    @app.post("/api/simulation")
+    async def post_simulation(body: dict = Body(...)):
+        if not isinstance(body.get("on"), bool):
+            raise HTTPException(400, "on must be true or false")
+        units = await asyncio.to_thread(hub.simulate, body["on"])
+        if body["on"] and not units:
+            raise HTTPException(409, "every drifter is being received: there is no channel to simulate")
+        return {"on": bool(units), "units": units}
+
     def spectro_status() -> dict:
         units = []
         for u in hub.units():
             s = hub.summary(u)
-            units.append({"unit": u, "state": s["state"], "heard_age": s["heard_age"], "clock": hub.spectro_clock(u)})
+            units.append({"unit": u, "state": s["state"], "heard_age": s["heard_age"], "sim": s["simulated"],
+                          "clock": hub.spectro_clock(u), "audio_end": hub.audio_latest(u)})
         return {"type": "status", "server_time": time.time(), "units": units}
 
     @app.websocket("/ws/spectrogram")
     async def spectrogram_ws(ws: WebSocket):
         """Every unit's new columns (binary, spectro.pack) as they are made, after one JSON config message;
-        a JSON status every second (the base station's time and each unit's link and clock)."""
+        a JSON "source" message when a unit changes between its real and the simulated feed, before its
+        new columns; a JSON status every second (the base station's time and each unit's link, clock and newest audio)."""
         await ws.accept()
         w = hub.watch(asyncio.get_running_loop())
         try:
@@ -366,7 +395,7 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
                     msg = await asyncio.wait_for(w.q.get(), timeout=max(0.01, next_status - time.monotonic()))
                 except asyncio.TimeoutError:
                     continue
-                await ws.send_bytes(msg)
+                await (ws.send_text if isinstance(msg, str) else ws.send_bytes)(msg)
         except (WebSocketDisconnect, RuntimeError):
             pass
         finally:

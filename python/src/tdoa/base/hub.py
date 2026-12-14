@@ -9,6 +9,8 @@ Hub runs the stream Receiver (UDP 5600, fed by wfb_rx), and in its own thread:
     prefixed with the base station's time (wfb-rx.sh's own log starts afresh when it restarts)
   - keeps per-unit rates (packets/s, loss, latency) over the last few seconds
   - hands each unit's audio to its live listeners (the web app's audio websockets)
+  - keeps the last hour of each unit's spectrogram and audio for the real-time listening page, or shows a
+    simulated feed there instead (simulate.py; never recorded)
 LinkTail follows wfb-rx.sh's per-port log for each buoy's radio statistics (signal, error correction).
 """
 
@@ -30,8 +32,10 @@ from ..receive.metrics import (METRICS_FIELDS, link_fields, position_fields, sta
                               stream_fields)
 from ..receive.rx import Block, Receiver, UnitRecorder, UnitStats
 from ..common.status import describe_storage, wfb_radio
+from . import audio as AU
 from . import spectro as SP
 from ..receive.wfbstats import LinkSecond, WfbReceiver
+from .simulate import Simulator
 
 LINK_LOST_S = 15.0       # nothing heard (audio or status) for this long: the radio link is down
 RATE_INTERVAL_S = 2.0    # rates are updated this often ...
@@ -130,9 +134,9 @@ class Listener:
 
     def __init__(self, loop: asyncio.AbstractEventLoop, maxsize: int = 200):
         self.loop = loop
-        self.q: asyncio.Queue[bytes] = asyncio.Queue(maxsize)
+        self.q: asyncio.Queue[bytes | str] = asyncio.Queue(maxsize)
 
-    def put(self, pcm: bytes) -> None:  # on the event loop
+    def put(self, pcm: bytes | str) -> None:  # on the event loop
         if self.q.full():
             self.q.get_nowait()
         self.q.put_nowait(pcm)
@@ -151,8 +155,12 @@ class Hub:
         self.fs: dict[str, float] = {}
         self.listeners: dict[str, set[Listener]] = {}
         self.spectro: dict[str, SP.UnitSpectrogram] = {}  # every unit's live spectrogram and its history
+        self.audio: dict[str, AU.UnitAudio] = {}  # and its audio, on the same time axis and as far back
         self.spectro_history_s = spectro_history_s
         self.watchers: set[Listener] = set()  # the real-time listening pages: every unit's new columns
+        self.sim: Simulator | None = None     # the simulated feed, changed only by the hub thread ...
+        self._sim_next: queue.Queue[tuple[Simulator | None, threading.Event]] = queue.Queue()  # ... on request
+        self._sim_lock = threading.Lock()
         self.reachable: dict[str, tuple[bool, float]] = {}  # unit -> (ssh port open, when checked); control.py
         self.links: dict[str, LinkTail] = {}
         if wfb_log_dir:
@@ -230,6 +238,7 @@ class Hub:
             except queue.Empty:
                 pass
             self._statuses()
+            self._simulate()
 
     def _drain(self) -> None:
         while not self.rx.blocks.empty():
@@ -248,16 +257,71 @@ class Hub:
         sp = self.spectro.get(b.unit)
         if sp is None:
             sp = self.spectro[b.unit] = SP.UnitSpectrogram(self.spectro_history_s)
+            self.audio[b.unit] = AU.UnitAudio(self.spectro_history_s)
         cols = sp.feed(b)
-        if cols is not None and self.watchers:
-            msg = SP.pack(b.unit, *cols)
-            for w in list(self.watchers):
-                w.loop.call_soon_threadsafe(w.put, msg)
+        self.audio[b.unit].add(sp.block_time, b)
+        if b.valid and self.simulated(b.unit):  # the real drifter is here: it takes its channel back
+            self.sim.units.remove(b.unit)
+            self._source_changed([b.unit])
+        if cols is not None and not self.simulated(b.unit):
+            self._tell(SP.pack(b.unit, *cols))
         listeners = self.listeners.get(b.unit)
         if listeners:
             pcm = np.clip(np.round(b.samples * 32768.0), -32768, 32767).astype("<i2").tobytes()
             for lst in list(listeners):
                 lst.loop.call_soon_threadsafe(lst.put, pcm)
+
+    def _tell(self, msg: bytes | str) -> None:
+        for w in list(self.watchers):
+            w.loop.call_soon_threadsafe(w.put, msg)
+
+    # --- the simulated feed (simulate.py) ---------------------------------------------
+
+    def simulated(self, unit: str) -> bool:
+        sim = self.sim
+        return sim is not None and unit in sim.units
+
+    def simulate(self, on: bool) -> list[str]:
+        """Switch the simulated feed on (for every expected unit not being received) or off; returns the
+        units simulated. Takes a few seconds to switch on (it makes some history): not for the event loop."""
+        with self._sim_lock:
+            if on and self.sim and self.sim.units:
+                return list(self.sim.units)
+            sim = None
+            if on:
+                now = time.time()
+                units = [u for u in self.expected if now - self.last_audio.get(u, 0) > LINK_LOST_S]
+                if not units:
+                    return []
+                sim = Simulator(units, now, self.spectro_history_s)
+                sim.advance(now)
+            done = threading.Event()
+            self._sim_next.put((sim, done))
+            done.wait(5)
+            return list(self.sim.units) if self.sim else []
+
+    def _simulate(self) -> None:
+        try:
+            while not self._sim_next.empty():
+                sim, done = self._sim_next.get()
+                changed = set(self.sim.units if self.sim else []) | set(sim.units if sim else [])
+                self.sim = sim
+                self._source_changed(sorted(changed))
+                done.set()
+            if self.sim:
+                for u, times, levels in self.sim.advance(time.time()):
+                    if u in self.sim.units:
+                        self._tell(SP.pack(u, times, levels))
+        except Exception as e:  # never disturb receiving and recording
+            print(f"simulated audio stopped: {e!r}", flush=True)
+            units, self.sim = self.sim.units if self.sim else [], None
+            self._source_changed(units)
+
+    def _source_changed(self, units: list[str]) -> None:
+        """Tell the listening pages, in line with the columns: what they have of these units is not theirs now."""
+        for u in units:
+            self._tell(json.dumps({"type": "source", "unit": u, "sim": self.simulated(u),
+                                   "audio_end": self.audio_latest(u)}))
 
     def _statuses(self) -> None:
         wrote = False
@@ -379,14 +443,28 @@ class Hub:
         with self._lock:
             self.watchers.discard(w)
 
+    def _shown(self, what: str, unit: str):
+        """The unit's history ("spectro" or "audio") for the listening page: the simulated one if it is on."""
+        sim = self.sim
+        return getattr(sim if sim and unit in sim.units else self, what).get(unit)
+
     def spectrogram(self, unit: str, t0: float, t1: float) -> bytes:
-        sp = self.spectro.get(unit)
+        sp = self._shown("spectro", unit)
         if sp is None:
             return SP.pack(unit, np.zeros(0), np.zeros((0, SP.BINS), np.uint8))
         return SP.pack(unit, *sp.range(t0, t1))
 
+    def audio_range(self, unit: str, t0: float, t1: float) -> bytes:
+        au = self._shown("audio", unit)
+        return AU.pack(au.range(t0, t1) if au else AU.Piece(t0, t0, 0.0, int(SP.NOMINAL_FS), 0, np.zeros(0, np.int16)))
+
+    def audio_latest(self, unit: str) -> float | None:
+        """The time up to which the unit's audio has been received."""
+        au = self._shown("audio", unit)
+        return au.latest if au and au.latest else None
+
     def spectro_clock(self, unit: str) -> str | None:
-        sp = self.spectro.get(unit)
+        sp = self._shown("spectro", unit)
         return sp.clock if sp else None
 
     # --- summaries for the web app ----------------------------------------------------
@@ -451,5 +529,6 @@ class Hub:
             "uptime": st.get("up"),
             "host": st.get("host"),
             "ssh": None if reach is None else {"ok": reach[0], "age": round(now - reach[1], 1)},
+            "simulated": self.simulated(unit),  # on the listening page only: all the rest here is real
             "listeners": len(self.listeners.get(unit, ())),
         }

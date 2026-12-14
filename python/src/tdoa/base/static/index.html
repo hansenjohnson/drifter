@@ -20,7 +20,7 @@
     <div class="minimap-msg dim" id="minimsg" hidden></div>
     <a class="minimap-link" href="/map" aria-label="Open the map"><span class="chip">Open map ›</span></a>
   </section>
-  <a class="button primary big" href="/listen">Real-time listening</a>
+  <a class="button primary big" href="/listen">Real-time listening<span id="simnote" hidden>(simulated audio is on)</span></a>
   <h2 class="section">System status</h2>
   <section class="panel">
     <h2>Base station</h2>
@@ -66,6 +66,7 @@ function otherProblems(u) {
 
 async function refreshUnits() {
   units = (await api("/api/units")).units;
+  $("simnote").hidden = !units.some(u => u.simulated);
   $("cards").innerHTML = units.map(u => `
     <a class="card ${u.state}" href="/unit/${encodeURIComponent(u.unit)}">
       <h2>Drifter ${esc(u.unit)} ${headerLine(u)}</h2>

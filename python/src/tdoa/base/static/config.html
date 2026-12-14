@@ -55,6 +55,18 @@
   </section>
 
   <section class="panel">
+    <h2>Simulated audio feed</h2>
+    <div class="row">
+      <button id="simbtn" disabled>…</button>
+      <span id="simstate" class="dim"></span>
+    </div>
+    <p class="note">Plays made-up upcalls and tonal calls on every drifter's channel, to try <a href="/listen">Real-time listening</a>
+      without drifters. It starts with 10 minutes to scroll back through. Nothing simulated is recorded, and a real drifter that is
+      heard takes its channel back. It stays on until you turn it off or the base station restarts.</p>
+    <div class="msg" id="simmsg"></div>
+  </section>
+
+  <section class="panel">
     <h2>Wi-Fi now</h2>
     <div id="now">…</div>
     <div class="row" id="retryrow" hidden>
@@ -294,6 +306,38 @@ $("dapply").addEventListener("click", async ev => {
   for (const [d] of todo) loadRow(d);
 });
 
+// --- simulated audio feed ---------------------------------------------------------------
+let simOn = null, simBusy = false;
+
+function showSim(s) {
+  simOn = s.on;
+  $("simbtn").disabled = false;
+  $("simbtn").className = s.on ? "danger" : "primary";
+  $("simbtn").textContent = s.on ? "Turn off" : "Turn on";
+  $("simstate").className = s.on ? "warned" : "dim";
+  $("simstate").textContent = s.on ? `On: drifter ${s.units.join(", ")}` : "Off";
+}
+
+$("simbtn").addEventListener("click", async () => {
+  const msg = $("simmsg");
+  simBusy = true;
+  $("simbtn").disabled = true;
+  msg.className = "msg"; msg.textContent = simOn ? "" : "Starting: a few seconds…";
+  try {
+    showSim(await api("/api/simulation", { body: { on: !simOn } }));
+    msg.textContent = "";
+  } catch (e) {
+    msg.className = "msg err"; msg.textContent = e.message;
+    $("simbtn").disabled = false;
+  }
+  simBusy = false;
+});
+
+async function refreshSim() {
+  const s = await api("/api/simulation");
+  if (!simBusy) showSim(s);
+}
+
 // --- Wi-Fi ------------------------------------------------------------------------------
 function security(n) {
   if (!n.managed) return "enterprise (not managed here)";
@@ -426,6 +470,7 @@ poll(async () => {
 }, 5000);
 poll(refreshDrifters, 5000, $("banner"));
 poll(refreshBase, 10000);
+poll(refreshSim, 5000);
 </script>
 </body>
 </html>

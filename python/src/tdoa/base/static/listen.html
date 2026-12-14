@@ -6,6 +6,7 @@
 <title>Real-time listening: drifter base station</title>
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/common.js"></script>
+<script src="/static/listenaudio.js"></script>
 <script src="/static/spectro.js"></script>
 </head>
 <body>
@@ -26,12 +27,20 @@
     </select>
     <label for="contrast">Contrast</label>
     <input type="range" id="contrast" min="10" max="70" step="1">
-    <span class="dim">Drag sideways (or swipe, or use ← →) to look back up to an hour.</span>
+    <span class="dim">Click a sound to hear it. Drag sideways (or swipe, or use ← →) to look back up to an hour.</span>
   </div>
-  <section class="spectro" id="spectro" tabindex="0" aria-label="Spectrograms of every drifter: drag sideways to scroll back in time">
+  <section class="spectro" id="spectro" tabindex="0" aria-label="Spectrograms of every drifter: click to hear a sound, drag sideways to scroll back in time, space to play or pause">
+    <div class="transport">
+      <div class="simbar" role="alert" hidden><b>Simulated audio</b> <span class="simtext"></span> <button class="simoff">Turn off</button></div>
+      <button class="tplay">► Play</button>
+      <button class="tback" title="Back 10 seconds">↺ 10 s</button>
+      <input type="range" class="tscrub" min="0" max="3600" value="3600" step="1" aria-label="Time, over the last hour">
+      <button class="tlive on">● Live</button>
+      <label class="tvolbox">Volume <input type="range" class="tvol" min="0" max="4" step="0.05"></label>
+      <span class="ttext dim"></span>
+    </div>
     <div class="srows"><p class="sempty dim">Connecting to the base station…</p></div>
     <canvas class="saxis"></canvas>
-    <button class="primary tolive" hidden>Return to live ▸</button>
   </section>
   <section class="panel">
     <h2>Detected sounds</h2>
