@@ -86,6 +86,25 @@ uv run tdoa-locate calibrate <recordings> strikes.csv       # sound speed + cloc
 - **Calibration:** `strikes.csv` has columns `unit,start,length,f_low,f_high,lat,lon`, one row per sound: the drifter to select it on, the start of a box around it, its band, and where it was made (rows with no lat/lon are skipped). `calibrate` searches each one, then fits the sound speed and a constant clock offset per drifter, relative to the first. One position can't tell a sound-speed error from clock offsets, so use `--speed-only` or strike from 2+ positions. Delays more than `--reject` (default 5) robust standard deviations out, such as wrong matches, are left out and listed; `--reject 0` keeps them all. Position errors that persist over a set of strikes (a GPS that lags while the boat moves) look like clock offsets to the fit: when the clocks are known to agree, prefer `--speed-only`.
 - **For the base station:** `locate.locate(search_result, audio_source)` returns a `LocateResult`. Its `as_dict()` gives the fixes, ellipses, bearing and hyperbolas in lat/lon (`grid=True` adds the likelihood map).
 
+### Test day: known-position sounds
+A sharp broadband sound, such as a metal pole struck underwater, correlates with a single narrow peak and no cycle slips. To make the data most useful:
+- Strike from 2–3 positions, at least one inside the drifters' triangle, one outside it, and one far away (several times the spacing). The far one tests the bearing.
+- Do about 10 strikes per position, a few seconds apart.
+- Log each position with a GPS. Record roughly when each set of strikes happened (to about a second), so the sounds are easy to find.
+- Write down how deep the pole went.
+- Measure the water temperature (and salinity if possible) for the sound speed.
+- Check that all drifters have PPS or recorder.py timing: the clock column in `tdoa-gui` should show pps-audio or alsa-ts.
+
+`scripts/fieldtest_strikes.py` finds the strikes afterwards: in each phone recording's time span (or `--window`), band-energy peaks heard on 3+ drifters, each drifter's first arrival picked on the raw samples, and the strike position from the dinghy's GPX track. It writes a strike list that `tdoa-locate calibrate` reads, plus per-drifter onsets, positions, distances, onset-based residuals, and (while a drifter rides in the dinghy) the apparent sound speed to each other drifter. See its docstring for the columns.
+```
+uv run python scripts/fieldtest_strikes.py ../data/fieldtest-2026-12-17 --gpx ../data/fieldtest-2026-12-17/garmin-gps-backup.gpx \
+    --phone ../data/fieldtest-2026-12-17/phone-recordings --sound-speed 1481 --out strikes.csv
+```
+`scripts/fieldtest_score.py` then locates every strike two ways, through the search as the GUI does and from the strike list's onsets, and scores each fix against where it was made: distance, whether the truth is inside the 95% ellipse, and the bearing error when only a bearing is known; per strike (CSV), per strike set (printed) and on a map (`--plot`).
+```
+uv run python scripts/fieldtest_score.py ../data/fieldtest-2026-12-17 strikes.csv --sound-speed 1481 --out scores.csv --plot scores.png
+```
+
 ## Simulation
 `tdoa-sim` simulates drifter recordings of a sound from a known position, for developing cross-correlation and localization with an exactly known answer. It writes `unit<N>.wav` per drifter and `truth.json` (true and reported positions, every arrival, and the true TDOAs).
 ```
@@ -192,6 +211,12 @@ Each file's samples are mapped to GPS time by a linear clock (`tdoa.analysis.tim
 | `mtime`, `gpsd`, `name` | metadata only (recordings made with the old arecord loop) | 50 ms – 1 s; on 2026-04-20 the anchors disagreed by 200–480 ms |
 
 `pps-audio` interpolates between the once-a-second edges rather than fitting one line, because the ADC oscillator drifts within a file: on drifter3, recording from 63 s after power-up, a single line was off by up to 30 µs over 4 minutes. The startup transient at the beginning of each session (and any mislabelled edge) is rejected. A channel 2 with nothing wired to it is not taken for PPS: on drifters 1 and 4 (2026-12-17) it picked up a 1 Hz disturbance 0.1–0.35 s after the second (probably the GPS module's NMEA burst) in about half the seconds, which fitted to clocks up to 0.34 s off. A PPS clock must keep 60% of the expected edges with under 20 µs jitter (a wired PPS gives ~1 µs). The `.tim` timestamps run a constant 0.978 ms behind the audio (ADC filter + DMA, the same on both units to 1 µs); `alsa-ts` removes it so units timed by either method agree.
+
+To see how a whole field test was timed, `scripts/fieldtest_timeline.py` lists every file's span, clock method and uncertainty per unit and deployment folder, gaps and overlaps between files, file names whose time is off, the spans of GPX tracks and phone recordings, and when 3+ drifters were on a good clock; `--out timeline.png` also plots it, with each drifter's distance from the first GPX track:
+```
+uv run python scripts/fieldtest_timeline.py ../data/fieldtest-2026-12-17 --gpx ../data/fieldtest-2026-12-17/garmin-gps-backup.gpx \
+    --gpx-label "base (Garmin)" --phone ../data/fieldtest-2026-12-17/phone-recordings --out timeline.png
+```
 
 Older recordings only have the metadata anchors, which are far from the ~1 ms needed for TDOA (1 ms is about 1.5 m of range difference). Sample indices in the output are exact, so detections remain valid whatever clock is used.
 
