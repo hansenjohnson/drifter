@@ -141,7 +141,9 @@ class SpecView(QWidget):
         self.find_method = QComboBox()
         for m, tip in (("whiten", "band-pass, and divide by each drifter's noise spectrum (steady tones drop out)"),
                        ("band", "band-pass only"),
-                       ("envelope", "correlate the band's envelopes: coarse, but tolerant of phase changes")):
+                       ("envelope", "correlate the band's envelopes: coarse, but tolerant of phase changes"),
+                       ("onset", "first arrival of the strongest impulse in the band, no correlation: for knocks,\n"
+                                 "struck pipes and gunshots (peak and chance are dB over the noise)")):
             self.find_method.addItem(m, m)
             self.find_method.setItemData(self.find_method.count() - 1, tip, Qt.ToolTipRole)
         self.find_method.setToolTip("How each drifter's audio is filtered before correlating")

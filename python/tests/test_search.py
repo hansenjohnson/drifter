@@ -243,3 +243,58 @@ def test_every_unit_is_filtered_like_the_template():
     assert res.method == "band" and res.settings.method == "whiten"
     assert res.matches["2"].method == "band" and res.matches["2"].delay_s == pytest.approx(0.12, abs=2 / FS)
     assert "every unit band" in search.format_result(res)
+
+
+def knock_scene(delays, fs=44100, seconds=6.0, t_knock=3.0, seed=7, clip_at=None, snr_db=40.0):
+    """Units hearing a struck pipe, unit k delays[k] after t_knock: a sharp onset, then ringing whose frequency
+    and phase differ by unit (as on 2026-12-17, where the ringing was incoherent between hydrophones), a
+    weaker echo 12 ms later and the next strike 1.5 s later; in white noise."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(seconds * fs)) / fs
+    out = {}
+    for i, (u, d) in enumerate(delays.items()):
+        x = rng.standard_normal(t.size)
+        amp = 10 ** (snr_db / 20)
+        f_ring = 2500 + 400 * i
+        for t_hit, a in ((t_knock + d, 1.0), (t_knock + d + 0.012, 0.3), (t_knock + 1.5 + d, 0.8)):
+            tt = t - t_hit
+            on = tt >= 0
+            x[on] += a * amp * np.exp(-tt[on] / 0.004) * np.sin(2 * np.pi * f_ring * tt[on] + 0.7 * i)
+        if clip_at is not None:
+            x = np.clip(x, -clip_at, clip_at)
+        out[u] = x
+    return out
+
+
+def test_onset_method_times_impulses_by_their_first_arrival():
+    delays = {"1": 0.0, "2": 0.0412, "3": -0.0233, "4": 0.0871}
+    fs = 44100
+    audio = knock_scene(delays, fs)
+    src = Memory(audio, fs=fs, pos={"1": (43.67, -70.24), "2": (43.6705, -70.24), "3": (43.67, -70.2406),
+                                    "4": (43.671, -70.2405)})
+    res = search.find(src, search.Selection("1", 2.99, 3.05, 500, 5000), search.Settings("onset", 1481, 10))
+    assert res.status == "ok" and res.method == "onset" and not res.joint
+    assert res.ref_onset_t == pytest.approx(3.0, abs=2e-4)  # a little up the rise: the same on every unit
+    for u in ("2", "3", "4"):
+        m = res.matches[u]
+        assert m.ok and m.grade == "good" and m.method == "onset"
+        # the ringing's phase differs by unit, which moves the threshold crossing a little (as in the field)
+        assert m.delay_s == pytest.approx(delays[u], abs=1e-4)
+        assert m.peak > m.chance + search.ONSET_GOOD_DB
+        assert not any(abs(t - delays[u] - 0.012) < 0.002 for t, _ in m.alternatives)  # its echo isn't another
+    json.dumps(res.as_dict())
+    # a hydrophone that clips: the rise is still where it was
+    clipped = knock_scene(delays, fs, clip_at=30.0)
+    res = search.find(Memory(clipped, fs=fs, pos=src.pos), search.Selection("1", 2.99, 3.05, 500, 5000),
+                      search.Settings("onset", 1481, 10))
+    for u in ("2", "3", "4"):
+        assert res.matches[u].delay_s == pytest.approx(delays[u], abs=1e-4)
+
+
+def test_onset_method_on_noise_is_poor():
+    rng = np.random.default_rng(4)
+    fs = 44100
+    audio = {u: rng.standard_normal(6 * fs) for u in "12"}
+    res = search.find(Memory(audio, fs=fs), search.Selection("1", 3.0, 3.06, 500, 5000),
+                      search.Settings("onset", max_lag_s=0.2))
+    assert res.status == "ok" and res.matches["2"].grade == "poor"

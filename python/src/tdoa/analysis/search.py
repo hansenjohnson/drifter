@@ -18,6 +18,11 @@ be filtered like the template: correlating a whitened template with unwhitened a
 one has its energy, the other has had it removed), so a drifter with no noise at all is reported as "no
 noise stretch", and a template that can't be whitened makes the whole search fall back to "band".
 
+"onset" doesn't correlate at all, for impulsive sounds (a knock, a struck pipe, a gunshot): see _find_onsets.
+A sharp impulse's first arrival is better defined than any correlation peak of its ringing, which differs from
+drifter to drifter; on the 2026-12-17 pipe strikes, onsets located every strike inside the array to 1-3 m,
+where the whitened search fixed about half of them.
+
 How likely is the peak by chance? The template is also slid along each drifter's audio at lags too large to
 be the same sound (beyond max_lag + the selection's length, out to at least NULL_SPAN_S on each side), split
 into blocks as wide as the search. Each block's highest peak is what unrelated audio, with this drifter's
@@ -82,7 +87,7 @@ MAX_SELECTION_S = 30.0
 NOISE_GUARD_S = 0.25        # gap between the noise stretch and the audio it whitens
 NOISE_MAX_BACK_S = 30.0     # how far back to look for a gap-free noise stretch
 OWN_NOISE_FACTOR = 4.0      # the search stretch can serve as noise if it holds this many templates of audio
-METHODS = ("whiten", "band", "envelope")
+METHODS = ("whiten", "band", "envelope", "onset")
 NULL_SPAN_S = 1.0           # at least this much of unrelated lags on each side, for chance
 NULL_MAX_BLOCKS = 10        # per side
 GOOD_RATIO, FAIR_RATIO = 1.6, 1.25  # peak / chance for "good" and "fair"
@@ -239,8 +244,8 @@ class Match:
     unit: str
     status: str                      # "ok", or why there is no estimate ("no audio", "gap", ...)
     delay_s: float = math.nan        # arrival here minus arrival at the selected unit
-    peak: float = math.nan           # normalized correlation at the match
-    psr: float = math.nan            # peak / best peak outside the main lobe
+    peak: float = math.nan           # normalized correlation at the match (method "onset": impulse over noise, dB)
+    psr: float = math.nan            # peak / best peak outside the main lobe (onset: / the next impulse)
     second_delay_s: float = math.nan  # that other peak's delay
     chance: float = math.nan         # typical highest peak of unrelated audio over as many lags (module doc)
     beaten: float = math.nan         # share of the unrelated blocks whose highest peak reached this peak
@@ -281,12 +286,16 @@ class SearchResult:
     matches: dict[str, Match] = field(default_factory=dict)
     closures: dict[tuple[str, str, str], float] = field(default_factory=dict)  # s; see find()
     joint: bool = False                           # delays were chosen jointly across 3+ drifters
+    ref_onset_t: float = math.nan                 # method "onset": first arrival at the selected unit (GPS s)
+    ref_peak_db: float = math.nan                 # ... and its impulse's peak over the noise, dB
 
     def as_dict(self) -> dict:
         unc = self.uncertainty_s if math.isfinite(self.uncertainty_s) else None
         return {"selection": self.selection.as_dict(), "status": self.status, "clock": self.clock,
                 "uncertainty_s": unc, "method": self.method, "noise": self.noise, "joint": self.joint,
                 "settings": self.settings.as_dict(),
+                "ref_onset_t": self.ref_onset_t if math.isfinite(self.ref_onset_t) else None,
+                "ref_peak_db": self.ref_peak_db if math.isfinite(self.ref_peak_db) else None,
                 "matches": [m.as_dict() for m in self.matches.values()],
                 "closures": [{"units": list(k), "closure_s": v} for k, v in self.closures.items()]}
 
@@ -492,6 +501,10 @@ def find(source: AudioSource, sel: Selection, settings: Settings | None = None,
     if sel.f_high - sel.f_low < 1.0:
         res.status = "select a band at least 1 Hz wide"
         return res
+    if method == "onset":
+        res.method = "onset"
+        others = [u for u in (units if units is not None else source.units()) if u != sel.unit]
+        return _find_onsets(source, sel, settings, res, others)
     edge_s = min(2.0, max(0.25, 4.0 / max(sel.f_low, 1.0)))
     ref = _prepare(source, sel.unit, sel.t0, sel.t1, sel, method, None, edge_s)
     if ref == "no noise stretch":  # the template can't be whitened: then nobody is
@@ -579,6 +592,131 @@ def _fill(mt: Match, e: xcorr.TdoaEstimate, corr: xcorr.PairCorrelation, keep_in
     nul = mt.null_peaks
     mt.beaten = float(np.mean(nul >= mt.peak)) if nul is not None and nul.size else math.nan
     mt.grade = grade(mt.peak, mt.psr, mt.chance, mt.beaten if math.isfinite(mt.beaten) else 0.0)
+
+
+# --- impulsive sounds: first arrivals instead of correlation ------------------------------------------------
+
+ONSET_SIGMA = 8.0          # an onset is where the band-passed audio first exceeds this many noise sigmas ...
+ONSET_FRAC = 0.1           # ... and this share of the impulse's peak, whichever is higher
+ONSET_LOOKBACK_S = 0.06    # the onset is looked for this far before the impulse's peak
+ONSET_NOISE_S = 0.3        # noise stretch just before the searched audio
+ONSET_GUARD_S = 0.05       # between that noise stretch and the searched audio (filter settling, pre-echo)
+ONSET_TAIL_S = (-0.005, 0.05)  # ringing and echoes of the same impulse: not a second impulse
+ONSET_FAIR_DB, ONSET_GOOD_DB = 6.0, 14.0  # peak over chance (dB) for "fair" and "good"
+ONSET_GOOD_PSR = 2.0       # and the impulse at least this many times the next one, for "good"
+
+
+@dataclass
+class _Onset:
+    t: float                 # GPS time of the first arrival
+    peak_db: float           # the impulse's peak over the noise sigma, dB
+    chance_db: float         # the highest noise excursion expected over the searched stretch, dB
+    psr: float = math.nan    # impulse peak / next impulse's peak
+    second_t: float = math.nan  # that next impulse's first-arrival time (approx.)
+    alternatives: list[tuple[float, float]] = field(default_factory=list)  # (onset time, peak dB) of others
+
+
+def _onset_in(source: AudioSource, unit: str, a: float, b: float, sel: Selection,
+              earliest: float | None = None) -> _Onset | str:
+    """The strongest impulse in the unit's band-passed audio between GPS times a and b and its first arrival
+    (no earlier than `earliest`); a str says why there is none. The band-pass is causal, so nothing leaks
+    ahead of the onset; the noise level comes from ONSET_NOISE_S just before a."""
+    n0 = a - ONSET_GUARD_S - ONSET_NOISE_S
+    c = source.clip(unit, n0 - 0.05, b)  # 50 ms more for the filter to settle
+    if c is None or c.coverage == 0:
+        return "no audio"
+    fs = c.fs
+    hi = min(sel.f_high, 0.45 * fs)
+    if hi <= sel.f_low:
+        return "band above Nyquist"
+    sos = signal.butter(4, [sel.f_low, hi], "bandpass", fs=fs, output="sos")
+    y = np.abs(signal.sosfilt(sos, c.x - np.mean(c.x[c.valid]) if c.valid.any() else c.x))
+    idx = lambda t: int(round((t - c.t0) * fs))
+    ia, ib, in0, in1 = idx(a), min(idx(b), y.size), max(idx(n0), 0), idx(a - ONSET_GUARD_S)
+    if ib - ia < 2 or np.mean(c.valid[ia:ib]) < MIN_COVERAGE:
+        return "gap"
+    noise = y[in0:in1][c.valid[in0:in1]]
+    if noise.size < 0.5 * ONSET_NOISE_S * fs:
+        return "no noise stretch"
+    sigma = max(float(np.median(noise)) / 0.6745, 1e-12)  # |Gaussian|'s median is 0.6745 sigma; robust to a click
+    seg = np.where(c.valid[ia:ib], y[ia:ib], 0.0)
+
+    def first_arrival(k_peak: int) -> float:
+        lo = max(k_peak - int(ONSET_LOOKBACK_S * fs), idx(earliest) - ia if earliest is not None else 0, 0)
+        thr = max(ONSET_SIGMA * sigma, ONSET_FRAC * seg[k_peak])
+        j = lo + int(np.argmax(seg[lo:k_peak + 1] > thr))
+        f = 0.0 if j == 0 else (thr - seg[j - 1]) / max(seg[j] - seg[j - 1], 1e-300)
+        return c.t0 + (ia + j - 1 + f) / fs if j > 0 else c.t0 + (ia + j) / fs
+
+    k = int(np.argmax(seg))
+    on = _Onset(first_arrival(k), 20 * math.log10(seg[k] / sigma),
+                20 * math.log10(math.sqrt(2 * math.log(max(seg.size, 2)))))
+    # other impulses, strongest first; each impulse's rise, ringing and echoes are masked out once seen
+    rest = seg.copy()
+    t_seg = c.t0 + (ia + np.arange(seg.size)) / fs
+
+    def mask(t_on: float, k_peak: int) -> float:
+        end = max(t_on, t_seg[k_peak]) + ONSET_TAIL_S[1]
+        rest[(t_seg >= min(t_on, t_seg[k_peak]) + ONSET_TAIL_S[0]) & (t_seg <= end)] = 0.0
+        return end
+
+    main_end = mask(on.t, k)
+    for _ in range(6):
+        k2 = int(np.argmax(rest))
+        if rest[k2] < ONSET_SIGMA * sigma or len(on.alternatives) == 3:
+            break
+        t2, p2 = first_arrival(k2), 20 * math.log10(rest[k2] / sigma)
+        mask(t2, k2)
+        if not on.t + ONSET_TAIL_S[0] <= t2 <= main_end:  # else a late part of the same impulse
+            on.alternatives.append((t2, p2))
+    if on.alternatives:
+        on.second_t = on.alternatives[0][0]
+        on.psr = 10 ** ((on.peak_db - on.alternatives[0][1]) / 20)
+    else:
+        on.psr = math.inf
+    return on
+
+
+def onset_grade(peak_db: float, chance_db: float, psr: float) -> str:
+    """good: well above the noise and clearly the strongest impulse; fair: above the noise; poor: could be
+    noise."""
+    if not math.isfinite(peak_db) or peak_db < chance_db + ONSET_FAIR_DB:
+        return "poor"
+    return "good" if peak_db >= chance_db + ONSET_GOOD_DB and psr >= ONSET_GOOD_PSR else "fair"
+
+
+def _find_onsets(source: AudioSource, sel: Selection, settings: Settings, res: SearchResult,
+                 others: list[str]) -> SearchResult:
+    """find() for method "onset": the selected unit's first arrival in the box, then the strongest impulse
+    within each other unit's lag limit, and the difference of their first arrivals."""
+    ref = _onset_in(source, sel.unit, sel.t0, sel.t1, sel, earliest=sel.t0 - ONSET_GUARD_S)
+    if isinstance(ref, str):
+        res.status = f"{ref} on unit {sel.unit}"
+        return res
+    probe = source.clip(sel.unit, ref.t - 0.05, ref.t + 0.05)
+    res.clock, res.uncertainty_s = (probe.clock, probe.uncertainty_s) if probe else ("", math.nan)
+    res.ref_onset_t, res.ref_peak_db = ref.t, ref.peak_db
+    u_ref = _unc(probe) if probe else DEFAULT_UNCERTAINTY_S
+    for u in others:
+        probe = source.clip(u, ref.t - 0.05, ref.t + 0.05)
+        uu = _unc(probe) if probe is not None else DEFAULT_UNCERTAINTY_S
+        ml, d = _max_lag(source, sel.unit, u, ref.t, u_ref, uu, settings)
+        mt = Match(u, "ok", max_lag_s=ml, distance_m=d, method="onset")
+        res.matches[u] = mt
+        on = _onset_in(source, u, ref.t - ml, ref.t + ml + ONSET_LOOKBACK_S, sel, earliest=ref.t - ml)
+        if isinstance(on, str):
+            mt.status = on
+            continue
+        if probe is not None:
+            mt.clock, mt.uncertainty_s = probe.clock, probe.uncertainty_s
+        mt.delay_s = mt.independent_delay_s = on.t - ref.t
+        mt.peak, mt.chance, mt.psr = on.peak_db, on.chance_db, on.psr
+        mt.second_delay_s = on.second_t - ref.t
+        mt.alternatives = [(t - ref.t, p) for t, p in on.alternatives]
+        mt.grade = onset_grade(on.peak_db, on.chance_db, on.psr)
+        if abs(mt.delay_s) > ml:
+            mt.grade = "poor"  # the impulse's rise starts outside the possible lags
+    return res
 
 
 # --- command line -------------------------------------------------------------------------------------------
