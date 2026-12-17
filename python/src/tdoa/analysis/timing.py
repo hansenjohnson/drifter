@@ -69,8 +69,14 @@ ALSA_TS_UNCERTAINTY_S = 20e-6
 # PPS edges further than this from the line fit through all edges are rejected (the ADC
 # start-up transient, mislabelled seconds); real drift within a file is tens of us.
 PPS_MAX_RESIDUAL_S = 2e-3
+# A wired PPS channel gives an edge every second with ~1 us jitter. A channel with nothing wired
+# to it (CHANNELS=2 on drifters 1 and 4 in 2026-12) still shows a 1 Hz disturbance 0.1-0.35 s after
+# the second, probably the GPS module's NMEA burst, in about half the seconds and with 60-70 us
+# jitter. Its clock was off by up to 0.34 s, so require both of these.
+PPS_MAX_JITTER_S = 20e-6
+PPS_MIN_EDGE_FRACTION = 0.6
 # Bump when pps_audio_clock changes, to invalidate cached results.
-PPS_CACHE_VERSION = 1
+PPS_CACHE_VERSION = 2
 
 # Returned by pps_audio_clock(compute=False) when the result is not cached yet.
 PENDING = object()
@@ -217,6 +223,9 @@ def _pps_from_edges(edges: np.ndarray, seconds: np.ndarray, info: WavInfo) -> Fi
     r = s - (t0 + slope * e)
     # per-edge jitter from second differences, which are insensitive to slow drift (var = 6 sigma^2)
     jitter = float(np.std(np.diff(r, 2)) / np.sqrt(6)) if r.size >= 5 else rms
+    expected = info.n_frames / info.fs
+    if jitter > PPS_MAX_JITTER_S or e.size < PPS_MIN_EDGE_FRACTION * (expected - 1):
+        return None  # not a PPS signal (see PPS_MAX_JITTER_S)
     return FileClock(t0, 1 / slope, info.n_frames, "pps-audio", jitter, residual_s=rms, knots=(e, r))
 
 

@@ -221,3 +221,25 @@ def test_carried_offsets_stay_within_a_deployment_folder(tmp_path):
     out = {r.wav.parent.name + "/" + r.stem[:3]: v for r, v in carried_offsets(recs).items()}
     # dep_01/001 takes the offset from dep_01/002; dep_02 has no PPS, and must not borrow dep_01's
     assert out == {"dep_01/001": 3.0}
+
+
+def test_unwired_pps_channel_with_a_1hz_disturbance_is_not_a_clock(tmp_path):
+    # drifters 1 and 4 (2026-12-17): channel 2 recorded with nothing wired to it, but a 1 Hz burst
+    # (likely the GPS module's NMEA output) shows up ~0.2 s after the second in about half the
+    # seconds, with tens of us of jitter. Fitting it gave clocks 0.2-0.34 s off.
+    rng = np.random.default_rng(5)
+    dur, t0 = 60, 1776705600.37
+    n = dur * FS
+    k = np.arange(n)
+    x = 1e-4 * rng.standard_normal(n)
+    for sec in range(int(np.ceil(t0)), int(t0 + dur)):
+        if rng.random() < 0.5:
+            continue
+        e = (sec + 0.2 + 70e-6 * rng.standard_normal() - t0) * FS
+        m = (k > e) & (k < e + 400)
+        x[m] += 0.02 * np.exp(-(k[m] - e) / 80)
+    rec = make_rec(tmp_path, np.stack([0.01 * rng.standard_normal(n), x], axis=1))
+    end = t0 + n / FS + 0.02
+    os.utime(rec.wav, ns=(int(end * 1e9), int(end * 1e9)))
+    assert find_edges(x, FS).size > 10  # the detector does see something ...
+    assert file_clock(rec).method == "mtime"  # ... but it is not taken as a clock
