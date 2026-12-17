@@ -68,7 +68,7 @@ Code lives in `base/`, `radio/` and `python/src/tdoa/{base,receive,common}`.
 - **Web app (`tdoa-base`):** receives every drifter and records its audio, timing and status. It also writes `metrics.csv`, one row per drifter per second (link quality, audio, health and distance). It serves pages to any browser on the boat:
   - a home page: a mini-map, a button for real-time listening, and the status of the base station and every drifter,
   - one drifter's details, live audio, settings and restarts,
-  - a map,
+  - a map of the base station, the drifters and the sounds located so far. Clicking a sound shows its 95% ellipse, the hyperbola of each pair of drifters and where the drifters were, and links back to its box on the listening page,
   - real-time listening: live scrolling spectrograms of every drifter on one time axis, and the sound of any one of them. The last hour of both is kept in memory: scroll back, click a call to replay it, and return to live with one button. A simulated feed, switched on under System configuration, stands in for drifters that aren't there (clearly marked, never recorded),
   - detected sounds, on the same page: a box drawn around a call on one drifter is listed, searched for on the others and located (the review GUI's search and location, on the last hour's audio). The box can be changed and localized again while its audio is in memory. The list is shared by every browser and kept in `sounds.json`,
   - the base station's Wi-Fi settings.

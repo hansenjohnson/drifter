@@ -20,19 +20,23 @@
     <div id="list"></div>
     <div class="mapbase" id="basemaps" hidden></div>
   </aside>
-  <button class="mapfit" id="fit" title="Zoom to the base station and every drifter with a position">Show all</button>
+  <aside class="mapcard" id="card" hidden aria-live="polite"></aside>
+  <button class="mapfit" id="fit" title="Zoom to the base station, and every drifter and sound with a position">Show all</button>
   <div class="mapmsg" id="msg" hidden></div>
   <div class="mapmsg err" id="banner" hidden></div>
 </div>
 <script>
 // The map, its base maps and the devices on it are in devicemap.js (shared with the home page's mini-map).
 // This page adds the list beside it, the base map picker, zoom controls, tooltips and clicks: clicking a
-// feature with an href opens that page (localizations can open a details panel instead: onFeatureClick).
+// feature with an href opens that page. Located sounds (picked out on the listening page: /api/sounds) are dots;
+// clicking one, or opening /map?sound=ID, shows how it was located and a card about it.
 
 const $ = id => document.getElementById(id);
 
 let dm = null, map = null, fitted = false;
 let units = null, base = null;
+let sounds = [], soundsRev = null, picked = null;  // picked: a sound with its detail (/api/sounds/ID)
+let wanted = Number(new URLSearchParams(location.search).get("sound")) || null;
 
 // --- the list beside the map (also says who has no position) ---------------------------------
 
@@ -62,10 +66,114 @@ function update() {
   if (!dm) return;
   const features = deviceFeatures(base, units);
   showDevices(dm, features);
-  if (!fitted && features.length && units && base) {  // once both have answered: start on the devices
+  showSounds();
+  if (!fitted && !picked && wanted == null && features.length && units && base) {  // once both have answered: start on the devices
     fitted = true;
     fitDevices(map, features, { animate: false });
   }
+}
+
+// --- located sounds ----------------------------------------------------------------------------------
+
+const soundColour = s => s.simulated ? COLORS.sim : COLORS.sound;
+
+function soundDots() {
+  return sounds.filter(s => s.where?.kind === "fix").map(s => point(s.where, { kind: "sound", id: s.id, name: soundName(s),
+    color: soundColour(s), picked: picked?.id === s.id,
+    tip: `<b>${soundName(s)}</b>${s.simulated ? ` <span class="badge sim">Simulated</span>` : ""}<br>${soundBoxText(s)}<br>` +
+      `±${metres(s.where.semi_major_m)} × ${metres(s.where.semi_minor_m)}<br><span class="dim">Click to see how it was located</span>` }));
+}
+
+function pickedFeatures() {
+  const d = picked?.detail;
+  if (!d) return [];
+  const f = [], color = soundColour(picked), lngLat = p => [p[1], p[0]];
+  const add = (type, coordinates, props) => f.push({ type: "Feature", geometry: { type, coordinates }, properties: { best: false, ref: false, color, ...props } });
+  for (const h of d.hyperbolas) {
+    add("LineString", h.latlon.map(lngLat), { kind: "curve", name: `${h.units[0]} – ${h.units[1]}`, ref: h.units.includes(d.reference) });
+  }
+  d.fixes.forEach((x, i) => {
+    if (x.ellipse.length) add("Polygon", [[...x.ellipse, x.ellipse[0]].map(lngLat)], { kind: "ellipse", best: i === 0 });
+  });
+  if (picked.where.kind === "bearing") {
+    const w = picked.where, reach = Math.max(6000, 8 * d.aperture_m);
+    for (const db of [0, -w.bearing_sigma_deg, w.bearing_sigma_deg]) {
+      add("LineString", [lngLat(d.origin), lngLat(moved(d.origin, reach, w.bearing_deg + db))], { kind: "bearing", best: db === 0 });
+    }
+  }
+  for (const u of d.drifters) {
+    add("Point", [u.lon, u.lat], { kind: "then", name: u.unit, tip: `<b>Drifter ${esc(u.unit)}</b> when it heard ${soundName(picked).toLowerCase()}` +
+      (u.unit === d.reference ? "<br>The box was drawn on this one" : u.grade ? `<br>Match: ${esc(u.grade)}` : "") });
+  }
+  if (d.truth) add("Point", lngLat(d.truth), { kind: "truth", name: "", tip: "Where this sound was really simulated" });
+  return f;
+}
+
+function moved([lat, lon], m, bearing) {
+  const th = bearing * Math.PI / 180, k = 111195;
+  return [lat + m * Math.cos(th) / k, lon + m * Math.sin(th) / (k * Math.cos(lat * Math.PI / 180))];
+}
+
+function showSounds() {
+  if (!dm) return;
+  map.getSource("sounds").setData({ type: "FeatureCollection", features: soundDots() });
+  map.getSource("picked").setData({ type: "FeatureCollection", features: pickedFeatures() });
+}
+
+function renderCard() {
+  const el = $("card"), s = picked;
+  el.hidden = !s;
+  document.querySelector(".mapwrap").classList.toggle("picked", !!s);
+  if (!s) return;
+  const d = s.detail, matches = s.matches.filter(m => m.status === "ok")
+    .map(m => `<li>drifter ${esc(m.unit)}: <b>${m.delay_s >= 0 ? "+" : "−"}${(1000 * Math.abs(m.delay_s)).toFixed(1)} ms</b>, ${esc(m.grade)} match${m.used ? "" : " (not used)"}</li>`).join("");
+  el.innerHTML = `<button class="link mapcard-close" aria-label="Close">✕</button>
+    <h2>${soundName(s)}${s.simulated ? ` <span class="badge sim">Simulated</span>` : ""}</h2>
+    <div class="dim">${soundBoxText(s)}</div>
+    <p>${s.where ? whereText(s.where) : "Not localized: its box was changed."}</p>
+    ${matches ? `<div class="dim">After drifter ${esc(s.unit)} heard it:</div><ul>${matches}</ul>` : ""}
+    ${d ? `<div class="dim">${d.fixes.length ? "Shaded: the 95% ellipse, at the sound speed below. " : ""}Lines: where each pair of drifters puts it. Rings: the drifters at the time.${d.truth ? " ×: where it was simulated." : ""}
+      Sound speed ${Math.round(d.sound_speed)} ± ${Math.round(d.sound_speed_tol)} m/s.</div>` : ""}
+    <a class="button primary" href="/listen?sound=${s.id}">${s.audio ? "Open in listening, to see or change its box" : "Open in listening"}</a>`;
+  el.querySelector(".mapcard-close").addEventListener("click", () => pick(null));
+}
+
+function fitPicked(always) {
+  const pts = pickedFeatures().filter(f => f.properties.kind === "then" || f.properties.kind === "ellipse")
+    .flatMap(f => f.geometry.type === "Point" ? [f.geometry.coordinates] : f.geometry.coordinates[0]);
+  if (!pts.length) return;
+  const b = new maplibregl.LngLatBounds(pts[0], pts[0]);
+  pts.forEach(p => b.extend(p));
+  const v = map.getBounds(), inView = v.contains(b.getSouthWest()) && v.contains(b.getNorthEast());
+  const a = map.project(b.getSouthWest()), c = map.project(b.getNorthEast());
+  if (!always && inView && Math.hypot(a.x - c.x, a.y - c.y) > 200) return;
+  const phone = matchMedia("(max-width: 600px)").matches, card = $("card");  // keep clear of the card
+  const padding = phone ? { top: 50, left: 40, right: 75, bottom: Math.min(card.offsetHeight + 30, 0.6 * map.getContainer().clientHeight) }
+    : { top: 60, bottom: 60, left: 190, right: card.offsetWidth + 70 };
+  map.fitBounds(b, { padding, maxZoom: 17 });
+}
+
+async function pick(id, fit = false) {
+  if (id == null) picked = null;
+  else {
+    try { picked = await api(`/api/sounds/${id}`); } catch (e) { picked = null; showMsg(`Sound ${id}: ${esc(e.message)}`); }
+  }
+  history.replaceState(null, "", picked ? `/map?sound=${picked.id}` : "/map");
+  renderCard();
+  showSounds();
+  if (picked && dm) fitPicked(fit);
+}
+
+async function refreshSounds() {
+  const r = await api("/api/sounds");
+  const changed = r.rev !== soundsRev;
+  sounds = r.sounds; soundsRev = r.rev;
+  if (!changed || !dm) return;
+  if (wanted != null) { const id = wanted; wanted = null; fitted = true; await pick(id, true); }
+  else if (picked) {  // its box or location may have changed
+    if (sounds.some(s => s.id === picked.id)) await pick(picked.id); else await pick(null);
+  }
+  showSounds();
 }
 
 async function refreshUnits() { units = (await api("/api/units")).units; update(); }
@@ -79,24 +187,25 @@ async function refreshBase() {
 
 function onFeatureClick(f) {
   const p = f.properties;
-  if (p.href) location.href = p.href;
-  // later: localizations etc. open a details panel here, by p.kind
+  if (p.kind === "sound") pick(p.id);
+  else if (p.href) location.href = p.href;
 }
 
-function wireInteraction(overlay) {
+function wireInteraction() {
+  const layers = Object.values(OVERLAYS).flatMap(o => o.interactive);
   const popup = new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 14, className: "maptip" });
-  for (const id of overlay.interactive) {
+  for (const id of layers) {
     map.on("mousemove", id, e => {
       const f = e.features[0];
-      map.getCanvas().style.cursor = f.properties.href ? "pointer" : "";
+      map.getCanvas().style.cursor = f.properties.href || f.properties.kind === "sound" ? "pointer" : "";
       popup.setLngLat(f.geometry.coordinates).setHTML(f.properties.tip || esc(f.properties.name)).addTo(map);
     });
     map.on("mouseleave", id, () => { map.getCanvas().style.cursor = ""; popup.remove(); });
   }
   map.on("click", e => {  // the topmost clickable feature under the pointer (a little slack for fingers)
     const box = [[e.point.x - 6, e.point.y - 6], [e.point.x + 6, e.point.y + 6]];
-    const f = map.queryRenderedFeatures(box, { layers: overlay.interactive })[0];
-    if (f) onFeatureClick(f);
+    const f = map.queryRenderedFeatures(box, { layers }).find(x => x.properties.kind !== "then" && x.properties.kind !== "truth");
+    if (f) onFeatureClick(f); else if (picked) pick(null);
   });
 }
 
@@ -132,22 +241,26 @@ async function startMap() {
   map = d.map;
   map.addControl(new maplibregl.NavigationControl({ showCompass: true, visualizePitch: false }), "top-right");
   map.addControl(new maplibregl.ScaleControl({ unit: "metric" }), "bottom-left");
-  Object.values(OVERLAYS).forEach(wireInteraction);
+  wireInteraction();
   if (!d.basemaps.some(b => b.available)) {
     showMsg("The offline map tiles are missing (see map-setup.sh): devices are shown on a blank background.");
   }
   $("fit").addEventListener("click", () => {
-    if (!fitDevices(map, deviceFeatures(base, units)) && d.area) map.fitBounds(areaBounds(d.area));
+    if (!fitDevices(map, [...deviceFeatures(base, units), ...soundDots()]) && d.area) map.fitBounds(areaBounds(d.area));
   });
   dm = d;
   renderBasemaps();
   chooseBasemap(localStorage.getItem(BASEMAP_KEY) || "street");
+  soundsRev = null;  // pick the one asked for, now there is a map to show it on
   update();
+  refreshSounds().catch(() => {});
 }
 
+document.addEventListener("keydown", e => { if (e.key === "Escape" && picked) pick(null); });
 startMap().catch(e => showMsg(`The map could not start: ${esc(e.message)}`));
 poll(refreshUnits, 2000, $("banner"));
 poll(refreshBase, 5000);
+poll(refreshSounds, 3000);
 </script>
 </body>
 </html>

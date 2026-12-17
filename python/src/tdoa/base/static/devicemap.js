@@ -6,18 +6,19 @@
 // so the map works with no internet. createDeviceMap builds them all into the one style; choosing one
 // (setBasemap) just shows its layers and hides the others, so the overlays stay as they are.
 //
-// Everything drawn over the base map is an OVERLAY: one GeoJSON source of point features, plus the
-// layers that draw them. Each feature's properties say what it is and what the pointer does:
-//   kind   "base", "drifter" (later: "localization", ...)
+// Everything drawn over the base map is an OVERLAY: one GeoJSON source of features, plus the layers that
+// draw them, the first overlay at the bottom. Each feature's properties say what it is and what the pointer does:
+//   kind   "base", "drifter", "sound" (a located one), and "ellipse", "curve", "bearing", "then", "truth" (the
+//          details of the sound picked: map.html)
 //   name   shown next to it and in the tooltip
 //   tip    tooltip HTML on hover
 //   href   (optional) clicking it opens this page
-// Localizations will be one more overlay (with their own source, layers and properties).
 
 const PAGE_DARK = matchMedia("(prefers-color-scheme: dark)").matches;  // the page's theme
 const BASEMAP_KEY = "drifter.map.basemap";  // the chosen base map, shared by both maps
 const cssVar = name => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-const COLORS = { ok: cssVar("--ok"), warn: cssVar("--warn"), down: cssVar("--bad"), base: cssVar("--accent") };
+const COLORS = { ok: cssVar("--ok"), warn: cssVar("--warn"), down: cssVar("--bad"), base: cssVar("--accent"),
+  sound: "#a3239c", sim: "#f08c00" };  // located sounds, and simulated ones
 const FONT = ["Noto Sans Medium"];
 const EMPTY = { type: "FeatureCollection", features: [] };
 
@@ -38,7 +39,31 @@ function dotLayers(id, filter) {
   ];
 }
 
+const is = kind => ["==", ["get", "kind"], kind];
 const OVERLAYS = {
+  // the sound picked on the map page: how it was located
+  picked: {
+    layers: [
+      { id: "picked-ellipse", type: "fill", filter: is("ellipse"), paint: { "fill-color": ["get", "color"], "fill-opacity": ["case", ["get", "best"], 0.25, 0.1] } },
+      { id: "picked-curve", type: "line", filter: is("curve"), layout: { "line-cap": "round" },
+        paint: { "line-color": "#0b7285", "line-width": ["case", ["get", "ref"], 2.5, 1.5], "line-opacity": ["case", ["get", "ref"], 0.95, 0.65] } },
+      { id: "picked-bearing", type: "line", filter: is("bearing"),
+        paint: { "line-color": ["get", "color"], "line-width": ["case", ["get", "best"], 3, 1.5], "line-dasharray": [3, 2] } },
+      { id: "picked-outline", type: "line", filter: is("ellipse"), paint: { "line-color": ["get", "color"], "line-width": ["case", ["get", "best"], 2.5, 1.5] } },
+      { id: "picked-pair", type: "symbol", filter: is("curve"),
+        layout: { "symbol-placement": "line", "symbol-spacing": 220, "text-field": ["get", "name"], "text-font": FONT, "text-size": 13, "text-keep-upright": true },
+        paint: { "text-color": "#0b7285", "text-halo-color": "#ffffff", "text-halo-width": 2 } },
+      { id: "picked-then", type: "circle", filter: is("then"),
+        paint: { "circle-radius": 11, "circle-color": "#ffffff", "circle-stroke-color": "#0b7285", "circle-stroke-width": 2.5 } },
+      { id: "picked-then-name", type: "symbol", filter: is("then"),
+        layout: { "text-field": ["get", "name"], "text-font": FONT, "text-size": 13, "text-allow-overlap": true, "text-ignore-placement": true },
+        paint: { "text-color": "#0b4a57" } },
+      { id: "picked-truth", type: "symbol", filter: is("truth"),
+        layout: { "text-field": "×", "text-font": FONT, "text-size": 30, "text-allow-overlap": true, "text-ignore-placement": true },
+        paint: { "text-color": "#14181d", "text-halo-color": "#ffffff", "text-halo-width": 2 } },
+    ],
+    interactive: ["picked-then", "picked-truth"],
+  },
   devices: {
     layers: [
       ...dotLayers("base", ["==", ["get", "kind"], "base"]),
@@ -49,6 +74,18 @@ const OVERLAYS = {
         paint: { "text-color": "#14181d", "text-halo-color": "#ffffff", "text-halo-width": 1.6 } },
     ],
     interactive: ["base-dot", "drifters-dot", "drifters-short"],
+  },
+  // where sounds were located (map page only)
+  sounds: {
+    layers: [
+      { id: "sounds-dot", type: "circle", paint: {
+          "circle-radius": ["case", ["get", "picked"], 9, 7], "circle-color": ["get", "color"],
+          "circle-stroke-width": 2.5, "circle-stroke-color": "#ffffff" } },
+      { id: "sounds-name", type: "symbol", layout: {
+          "text-field": ["get", "name"], "text-font": FONT, "text-size": 12, "text-anchor": "left", "text-offset": [0.95, 0], "text-optional": true },
+        paint: { "text-color": "#14181d", "text-halo-color": "#ffffff", "text-halo-width": 1.6 } },
+    ],
+    interactive: ["sounds-dot"],
   },
 };
 
@@ -165,9 +202,13 @@ function setBasemap(dm, id) {
 
 function overlayTheme(dm) {  // marker outlines and names to suit the base map under them
   const [ink, paper] = dm.darkMap ? ["#e8ecf0", "#0f1215"] : ["#14181d", "#ffffff"];
-  for (const id of ["base-dot", "drifters-dot"]) dm.map.setPaintProperty(id, "circle-stroke-color", paper);
-  dm.map.setPaintProperty("devices-name", "text-color", ink);
-  dm.map.setPaintProperty("devices-name", "text-halo-color", paper);
+  for (const id of ["base-dot", "drifters-dot", "sounds-dot"]) dm.map.setPaintProperty(id, "circle-stroke-color", paper);
+  const curve = dm.darkMap ? "#5fd4e6" : "#0b7285";
+  dm.map.setPaintProperty("picked-curve", "line-color", curve);
+  for (const [id, c] of [["devices-name", ink], ["sounds-name", ink], ["picked-truth", ink], ["picked-pair", curve]]) {
+    dm.map.setPaintProperty(id, "text-color", c);
+    dm.map.setPaintProperty(id, "text-halo-color", paper);
+  }
 }
 
 function showDevices(dm, features) {
