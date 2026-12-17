@@ -20,7 +20,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QMainWindow, QMessageBox, QProgressBar, QPushButton, QSplitter,
                                QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
-from ..analysis import classes
+from ..analysis import classes, locate, search
 from ..analysis.gpx import read_gpx
 from ..analysis.io import Recording, from_paths, scan
 from ..analysis.labels import LabelStore, labels_path
@@ -310,6 +310,7 @@ class MainWindow(QMainWindow):
         self.spec.playheadMoved.connect(self.map.set_time)
         QShortcut(QKeySequence(Qt.Key_Space), self, self.spec.toggle_play)
         self.spec.windowChanged.connect(self._window_changed)
+        self.spec.searchChanged.connect(self._search_changed)
         for w, key in ((self.spec.sound_speed, "sound_speed"), (self.spec.sound_speed_tol, "sound_speed_tol")):
             w.setValue(float(self.settings.value(key, w.value())))
             w.valueChanged.connect(lambda v, key=key: self.settings.setValue(key, v))
@@ -457,6 +458,15 @@ class MainWindow(QMainWindow):
         self._start_clock_worker()
 
     # --- PPS clocks in the background --------------------------------------------
+
+    def _search_changed(self, res: search.SearchResult | None) -> None:
+        """Locate a sound found on several drifters and draw it on the map."""
+        if res is None:
+            self.map.clear_location()
+            return
+        sel = res.selection
+        self.map.set_time(0.5 * (sel.t0 + sel.t1))  # drifters where they were when it was heard
+        self.map.show_location(locate.locate(res, search.SessionSource(self.session)))
 
     def _start_clock_worker(self) -> None:
         self._stop_clock_worker()

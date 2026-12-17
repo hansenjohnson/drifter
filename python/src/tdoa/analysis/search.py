@@ -650,6 +650,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--clock", default="best", help="clock method (see tdoa-detect --clock)")
     ap.add_argument("--default-unit", default=DEFAULT_UNIT)
     ap.add_argument("--json", action="store_true", help="print the result as JSON")
+    ap.add_argument("--locate", action="store_true", help="also locate the sound (tdoa.analysis.locate)")
+    ap.add_argument("--source", help="LAT,LON where the sound was made: show the residuals there (implies --locate)")
+    from . import locate
+    locate.add_arguments(ap)
     a = ap.parse_args(argv)
     recs = []
     for root in a.recordings.split(","):
@@ -666,8 +670,24 @@ def main(argv: list[str] | None = None) -> int:
         settings = Settings(a.method, a.sound_speed, a.sound_speed_tol, a.max_spacing, a.max_lag, not a.independent)
     except ValueError as e:
         ap.error(str(e))
-    res = find(SessionSource(Session(recs, clock_method=a.clock)), Selection(a.unit, t0, t1, lo, hi), settings)
-    print(json.dumps(res.as_dict(), indent=2) if a.json else format_result(res))
+    try:
+        known = locate.parse_latlon(a.source) if a.source else None
+    except ValueError:
+        ap.error("--source must look like 41.79,-70.27")
+    src = SessionSource(Session(recs, clock_method=a.clock))
+    res = find(src, Selection(a.unit, t0, t1, lo, hi), settings)
+    loc = locate.locate(res, src, locate.settings_from(a)) if a.locate or known else None
+    if a.json:
+        d = res.as_dict()
+        if loc is not None:
+            d["locate"] = loc.as_dict()
+            if known and loc.obs is not None:
+                d["locate"]["residuals_at_source_s"] = locate.residuals_at(loc.obs, known)
+        print(json.dumps(d, indent=2))
+    else:
+        print(format_result(res))
+        if loc is not None:
+            print(locate.format_result(loc, known))
     return 0 if res.status == "ok" else 1
 
 

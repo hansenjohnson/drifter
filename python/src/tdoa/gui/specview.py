@@ -82,6 +82,7 @@ class SpecView(QWidget):
     cursorMoved = Signal(float)
     windowChanged = Signal(float, float)
     playheadMoved = Signal(float)
+    searchChanged = Signal(object)  # the new search.SearchResult, or None when cleared
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -553,6 +554,7 @@ class SpecView(QWidget):
             QApplication.restoreOverrideCursor()
         self.search_info.setText(search_summary(self.search_result))
         self._draw_search()
+        self.searchChanged.emit(self.search_result)
         return self.search_result
 
     def search_settings(self) -> search.Settings:
@@ -563,9 +565,12 @@ class SpecView(QWidget):
             self.run_search(self.search_result.selection)
 
     def clear_search(self) -> None:
+        had = self.search_result is not None
         self.search_result = None
         self.search_info.clear()
         self._draw_search()
+        if had:
+            self.searchChanged.emit(None)
 
     def _draw_search(self) -> None:
         for p, it in self.search_items:

@@ -1,5 +1,11 @@
 """Map of buoy tracks and positions, plotted in Web Mercator metres over optional OSM tiles.
 
+show_location() draws where a selected sound came from (tdoa.analysis.locate): the likelihood as orange
+shading, each pair's hyperbola in the other drifter's colour (grey between two non-reference drifters, dashed
+when a match was only fair), the fix(es) with their 95% ellipses in white, or a bearing ray when the range is
+unknown (too far away, or an ellipse longer than half the distance). Right-click "Known source here" to see
+the delays' residuals at a spot where a test sound was made.
+
 add_overlay() adds another GPS's track from a GPX file (the base station's, the boat's), drawn dashed in
 magenta with a diamond at the cursor time; it stays when the drifters' recordings are reloaded."""
 
@@ -11,10 +17,11 @@ from pathlib import Path
 import numpy as np
 import pyqtgraph as pg
 from PySide6.QtCore import QStandardPaths, Qt, QTimer, QUrl
-from PySide6.QtGui import QPixmap, QTransform
+from PySide6.QtGui import QAction, QPixmap, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QCheckBox, QGraphicsPixmapItem, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from ..analysis import locate
 from ..analysis.gpx import Gpx
 from ..analysis.session import Session, distance_m
 
@@ -22,11 +29,13 @@ R_EARTH = 6378137.0
 HALF = math.pi * R_EARTH
 TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 MAX_TILES = 48
+LOC_RGB = (255, 176, 0)
+LIKELIHOOD_FLOOR = 1e-3  # shading fades out at this likelihood (relative to the best)
 OVERLAY_RGB = (255, 79, 216)
 OVERLAY_MAX_GAP_S = 120.0  # GPX tracks are sparser than the drifters' 1 Hz fixes (a watch: 1-9 s, gaps to ~95 s)
 
 
-# Distinct on the dark background and on map tiles, and unlike OVERLAY_RGB (magenta).
+# Distinct on the dark background and on map tiles, and unlike OVERLAY_RGB (magenta) and the known source (cyan).
 UNIT_COLORS = ["#ff5a5a", "#ffb000", "#3ddc84", "#4aa8ff", "#b388ff", "#c8e040", "#ff8a3d", "#a0a0a0"]
 
 
@@ -146,6 +155,8 @@ class MapView(QWidget):
         self.hover = QLabel()
         self.ranges = QLabel(wordWrap=True)
         self.ranges.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self.location_info = QLabel(wordWrap=True)
+        self.location_info.setTextInteractionFlags(Qt.TextSelectableByMouse)
         attribution = QLabel('<small>Map data © <a href="https://www.openstreetmap.org/copyright">'
                              'OpenStreetMap</a> contributors</small>', openExternalLinks=True)
 
@@ -158,6 +169,7 @@ class MapView(QWidget):
         lay.addLayout(top)
         lay.addWidget(self.plot, 1)
         lay.addWidget(self.ranges)
+        lay.addWidget(self.location_info)
         lay.addWidget(attribution)
 
         self.session: Session | None = None
@@ -168,8 +180,23 @@ class MapView(QWidget):
         self.overlays: list[dict] = []  # {"label", "gpx", "items": [line, highlight, marker, text, ...]}
         self.plot.scene().sigMouseMoved.connect(self._moved)
 
+        self.location: locate.LocateResult | None = None
+        self.loc_items: list = []
+        self.known: tuple[float, float] | None = None  # where a test sound was made (lat, lon)
+        self._menu_pos: tuple[float, float] | None = None
+        self.plot.scene().sigMouseClicked.connect(self._clicked)
+        menu = self.view.menu
+        menu.addSeparator()
+        self.known_action = QAction("Known source here", menu)
+        self.known_action.triggered.connect(lambda: self._menu_pos and self.set_known_source(*self._menu_pos))
+        self.clear_known_action = QAction("Clear known source", menu)
+        self.clear_known_action.triggered.connect(lambda: self.set_known_source(None))
+        menu.addAction(self.known_action)
+        menu.addAction(self.clear_known_action)
+
     def set_session(self, session: Session) -> None:
         self.session = session
+        self.clear_location()
         for d in (self.tracks, self.markers, self.labels, self.highlight):
             for it in d.values():
                 self.plot.removeItem(it)
@@ -297,3 +324,141 @@ class MapView(QWidget):
         lat, lon = inv_merc(v.x(), v.y())
         self.hover.setText(f"{lat:.5f}, {lon:.5f}")
 
+    # --- where a sound came from ----------------------------------------------------------------------------
+
+    def _clicked(self, ev) -> None:
+        if ev.button() == Qt.RightButton:
+            v = self.view.mapSceneToView(ev.scenePos())
+            lat, lon = inv_merc(v.x(), v.y())
+            self._menu_pos = (float(lat), float(lon))
+
+    def _colour(self, unit: str):
+        units = self.session.units if self.session else []
+        return unit_color(units.index(unit)) if unit in units else pg.mkColor("w")
+
+    def _add(self, item, z: float) -> None:
+        item.setZValue(z)
+        self.plot.addItem(item, ignoreBounds=True)
+        self.loc_items.append(item)
+
+    def _outlined(self, xs, ys, width: int, z: float, dashed: bool = False) -> None:
+        """A white line with a dark outline, visible on the dark background and on map tiles."""
+        style = Qt.DashLine if dashed else Qt.SolidLine
+        self._add(pg.PlotDataItem(xs, ys, pen=pg.mkPen(20, 20, 20, 220, width=width + 2, style=style)), z)
+        self._add(pg.PlotDataItem(xs, ys, pen=pg.mkPen("w", width=width, style=style)), z + 0.1)
+
+    def _merc_local(self, loc: locate.LocateResult, x, y):
+        return merc(*loc.latlon(np.asarray(x, float), np.asarray(y, float)))
+
+    def clear_location(self) -> None:
+        """Remove the located sound (the known source stays)."""
+        for it in self.loc_items:
+            self.plot.removeItem(it)
+        self.loc_items.clear()
+        self.location = None
+        self.location_info.clear()
+        self._draw_known()
+
+    def show_location(self, loc: locate.LocateResult | None) -> None:
+        """Draw a located sound (see the module doc); None clears it."""
+        self.clear_location()
+        self.location = loc
+        if loc is None:
+            return
+        if loc.ok and loc.chi2 is not None:
+            self._draw_likelihood(loc)
+            o = loc.obs
+            for h in loc.hyperbolas:
+                if not h.points.size:
+                    continue
+                ref_pair = o.ref in (h.a, h.b)
+                other = h.b if h.a == o.ref else h.a
+                fair = "fair" in (o.grades.get(h.a), o.grades.get(h.b))
+                pen = pg.mkPen(self._colour(other) if ref_pair else pg.mkColor(200, 200, 200, 160),
+                               width=2 if ref_pair else 1, style=Qt.DashLine if fair else Qt.SolidLine)
+                self._add(pg.PlotDataItem(*self._merc_local(loc, h.points[:, 0], h.points[:, 1]), pen=pen), 6)
+            if loc.bounded:
+                for k, f in enumerate(loc.fixes):
+                    e = f.ellipse()
+                    if e.size:
+                        self._outlined(*self._merc_local(loc, e[:, 0], e[:, 1]), 2, 8, dashed=k > 0)
+                    x, y = merc(f.lat, f.lon)
+                    sp = pg.ScatterPlotItem([float(x)], [float(y)], size=14 if k == 0 else 11, symbol="o",
+                                            brush=pg.mkBrush("w") if k == 0 else pg.mkBrush(None),
+                                            pen=pg.mkPen("k" if k == 0 else "w", width=2))
+                    sp.setToolTip(f"{'fix' if k == 0 else 'also fits'} {f.lat:.6f}, {f.lon:.6f}")
+                    self._add(sp, 10)
+                self._show_all(loc)
+            elif math.isfinite(loc.bearing_deg) and loc.bearing_sigma_deg <= locate.MAX_BEARING_SIGMA_DEG:
+                reach = 1.5 * loc.half_width_m
+                for db, w in ((0.0, 3), (-loc.bearing_sigma_deg, 1), (loc.bearing_sigma_deg, 1)):
+                    th = math.radians(loc.bearing_deg + db)
+                    xs, ys = self._merc_local(loc, [0.0, reach * math.sin(th)], [0.0, reach * math.cos(th)])
+                    self._outlined(xs, ys, w, 8, dashed=w == 1)
+        self._draw_known()
+        self._update_location_text()
+
+    def _draw_likelihood(self, loc: locate.LocateResult) -> None:
+        lk = loc.likelihood()
+        a = np.clip(1 + np.log10(np.maximum(lk, 1e-12)) / -math.log10(LIKELIHOOD_FLOOR), 0, 1)
+        rgba = np.zeros(lk.shape + (4,), np.uint8)
+        rgba[..., :3] = LOC_RGB
+        rgba[..., 3] = (a * 130).astype(np.uint8)
+        img = pg.ImageItem(rgba, axisOrder="col-major", levels=(0, 255))  # [ix, iy]
+        g = loc.grid_x
+        cell = float(g[1] - g[0])
+        x0, n = float(g[0]) - cell / 2, g.size
+        span = n * cell
+        p00 = self._merc_local(loc, x0, x0)
+        p10 = self._merc_local(loc, x0 + span, x0)
+        p01 = self._merc_local(loc, x0, x0 + span)
+        img.setTransform(QTransform(float(p10[0] - p00[0]) / n, float(p10[1] - p00[1]) / n,
+                                    float(p01[0] - p00[0]) / n, float(p01[1] - p00[1]) / n,
+                                    float(p00[0]), float(p00[1])))
+        self._add(img, 5)
+
+    def _show_all(self, loc: locate.LocateResult) -> None:
+        """Widen the view if a fix or a drifter is outside it."""
+        pts = [merc(f.lat, f.lon) for f in loc.fixes] + [merc(*p) for p in loc.obs.latlon.values()]
+        xs = np.array([float(p[0]) for p in pts])
+        ys = np.array([float(p[1]) for p in pts])
+        (vx0, vx1), (vy0, vy1) = self.view.viewRange()
+        if xs.min() >= vx0 and xs.max() <= vx1 and ys.min() >= vy0 and ys.max() <= vy1:
+            return
+        pad = max(np.ptp(xs), np.ptp(ys), 200) * 0.2
+        self.view.setRange(xRange=(min(xs.min() - pad, vx0), max(xs.max() + pad, vx1)),
+                           yRange=(min(ys.min() - pad, vy0), max(ys.max() + pad, vy1)))
+
+    def set_known_source(self, lat: float | None, lon: float | None = None) -> None:
+        """Where a test sound was made: shows the location's residuals there. None clears it."""
+        self.known = None if lat is None else (float(lat), float(lon))
+        if self.location is not None:
+            self.show_location(self.location)
+        else:
+            self._draw_known()
+
+    def _draw_known(self) -> None:
+        for it in [it for it in self.loc_items if getattr(it, "_known", False)]:
+            self.plot.removeItem(it)
+            self.loc_items.remove(it)
+        if self.known is None:
+            return
+        x, y = merc(*self.known)
+        sp = pg.ScatterPlotItem([float(x)], [float(y)], size=20, symbol="star", brush=pg.mkBrush(0, 229, 255),
+                                pen=pg.mkPen("k", width=1.5))
+        sp._known = True
+        sp.setToolTip(f"known source {self.known[0]:.6f}, {self.known[1]:.6f}")
+        self._add(sp, 11)
+
+    def _update_location_text(self) -> None:
+        loc = self.location
+        if loc is None:
+            self.location_info.clear()
+            return
+        txt = locate.summary(loc)
+        if self.known and loc.obs is not None:
+            r = locate.residuals_at(loc.obs, self.known)
+            txt += "<br>Known source: residuals " + ", ".join(f"U{u} {v * 1e3:+.2f} ms" for u, v in r.items())
+            if loc.best is not None and loc.bounded:
+                txt += f", fix {distance_m((loc.best.lat, loc.best.lon), self.known):,.0f} m from it"
+        self.location_info.setText(txt)

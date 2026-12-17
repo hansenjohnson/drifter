@@ -6,6 +6,7 @@ added to shift one buoy's audio relative to the others when aligning by eye.
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -13,6 +14,8 @@ import numpy as np
 from . import extract
 from .io import GpsInfo, LogInfo, Recording
 from .timing import FileClock, carried_offsets, file_clock
+
+EARTH_R = 6371008.8  # mean Earth radius, m
 
 
 @dataclass
@@ -166,4 +169,21 @@ def distance_m(a: tuple[float, float], b: tuple[float, float]) -> float:
     """Great-circle distance between (lat, lon) points in metres."""
     la1, lo1, la2, lo2 = map(np.radians, (*a, *b))
     h = np.sin((la2 - la1) / 2) ** 2 + np.cos(la1) * np.cos(la2) * np.sin((lo2 - lo1) / 2) ** 2
-    return float(2 * 6371008.8 * np.arcsin(np.sqrt(h)))
+    return float(2 * EARTH_R * np.arcsin(np.sqrt(h)))
+
+
+def to_local(latlon: tuple[float, float], origin: tuple[float, float]) -> tuple[float, float]:
+    """(lat, lon) -> (x east, y north) metres from origin (equirectangular; fine over a few km). lat and lon
+    may be arrays."""
+    lat0 = math.radians(origin[0])
+    x = EARTH_R * math.cos(lat0) * np.radians(np.subtract(latlon[1], origin[1]))
+    y = EARTH_R * np.radians(np.subtract(latlon[0], origin[0]))
+    return x, y
+
+
+def to_latlon(xy: tuple[float, float], origin: tuple[float, float]) -> tuple[float, float]:
+    """Inverse of to_local."""
+    lat0 = math.radians(origin[0])
+    lat = origin[0] + np.degrees(np.divide(xy[1], EARTH_R))
+    lon = origin[1] + np.degrees(np.divide(xy[0], EARTH_R * math.cos(lat0)))
+    return lat, lon

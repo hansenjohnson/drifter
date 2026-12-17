@@ -33,28 +33,12 @@ from scipy import signal
 
 from ..common import testcalls
 from .io import Recording, read_wav, scan, wav_info
+from .session import EARTH_R, to_local, to_latlon  # noqa: F401 (part of this module's API)
 
-EARTH_R = 6371008.8
 DEFAULT_ORIGIN = (41.79, -70.27)  # Cape Cod Bay, where the CCB 2026 drifters were
 
 
 # --- geometry -------------------------------------------------------------------------------------
-
-def to_local(latlon: tuple[float, float], origin: tuple[float, float]) -> tuple[float, float]:
-    """(lat, lon) -> (x east, y north) metres from origin (equirectangular; fine over a few km)."""
-    lat0 = math.radians(origin[0])
-    x = EARTH_R * math.cos(lat0) * math.radians(latlon[1] - origin[1])
-    y = EARTH_R * math.radians(latlon[0] - origin[0])
-    return x, y
-
-
-def to_latlon(xy: tuple[float, float], origin: tuple[float, float]) -> tuple[float, float]:
-    """Inverse of to_local."""
-    lat0 = math.radians(origin[0])
-    lat = origin[0] + math.degrees(xy[1] / EARTH_R)
-    lon = origin[1] + math.degrees(xy[0] / (EARTH_R * math.cos(lat0)))
-    return lat, lon
-
 
 def line(n: int, spacing: float) -> list[tuple[float, float]]:
     """n points along x, centred on the origin."""
