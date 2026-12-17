@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import multiprocessing
 import os
 import sys
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from datetime import datetime, timezone
+from pathlib import Path
 
 import pyqtgraph as pg
 from PySide6.QtCore import (QAbstractTableModel, QModelIndex, QSettings, QSortFilterProxyModel, Qt, QThread, QTimer,
@@ -19,6 +21,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QCheckBox, QComb
                                QTableView, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from ..analysis import classes
+from ..analysis.gpx import read_gpx
 from ..analysis.io import Recording, from_paths, scan
 from ..analysis.labels import LabelStore, labels_path
 from ..analysis.pipeline import Config, process_safe, read_csv, write_csv
@@ -375,6 +378,7 @@ class MainWindow(QMainWindow):
         m = self.menuBar().addMenu("&File")
         for text, key, fn in (("Open folder…", QKeySequence.Open, self.open_folder),
                               ("Add files…", None, self.add_files),
+                              ("Add GPS track (GPX)…", None, self.add_gpx),
                               ("Clear", None, self.clear),
                               (None, None, None),
                               ("Load detections CSV…", None, self.load_csv),
@@ -397,6 +401,29 @@ class MainWindow(QMainWindow):
         d = QFileDialog.getExistingDirectory(self, "Open deployment folder")
         if d:
             self.load(scan(d, include_gps_only=True))
+            self.load_gpx_in(d)
+
+    def add_gpx(self) -> None:
+        paths, _ = QFileDialog.getOpenFileNames(self, "Add GPS tracks", "", "GPX files (*.gpx)")
+        for p in paths:
+            self.load_gpx(p)
+
+    def load_gpx(self, path: str | os.PathLike, label: str | None = None) -> None:
+        """Draw another GPS's track (GPX) on the map, such as the base station's."""
+        try:
+            g = read_gpx(path)
+        except (OSError, ValueError) as e:  # ElementTree's ParseError is a ValueError
+            QMessageBox.warning(self, "Can't read GPX", f"{path}: {e}")
+            return
+        self.map.add_overlay(g, label or Path(path).stem)
+        tr = g.track()
+        self.statusBar().showMessage(f"GPS track {label or Path(path).stem}: {tr.t.size} points, "
+                                     f"{len(g.waypoints)} waypoints")
+
+    def load_gpx_in(self, folder: str | os.PathLike) -> None:
+        """Add the .gpx files at the top of an opened folder (not in subfolders)."""
+        for p in sorted(Path(folder).glob("*.gpx")):
+            self.load_gpx(p)
 
     def add_files(self) -> None:
         paths, _ = QFileDialog.getOpenFileNames(self, "Add recordings", "", "Drifter files (*.wav *.gps *.log *.tim)")
@@ -405,6 +432,7 @@ class MainWindow(QMainWindow):
 
     def clear(self) -> None:
         self._stop_clock_worker()
+        self.map.clear_overlays()
         self.session.clear()
         self.detections = []
         self._refresh()
@@ -864,13 +892,23 @@ class MainWindow(QMainWindow):
 
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv if argv is None else argv
+    ap = argparse.ArgumentParser(prog="tdoa-gui", description=__doc__)
+    ap.add_argument("folder", nargs="?", help="recordings to open (and any .gpx at its top level)")
+    ap.add_argument("--gpx", action="append", default=[], metavar="PATH[=LABEL]",
+                    help="another GPS track to draw on the map, e.g. the base station's (repeatable)")
+    a, qt_args = ap.parse_known_args(argv[1:])
     pg.setConfigOptions(imageAxisOrder="row-major", antialias=True)
-    app = QApplication(argv)
+    app = QApplication(argv[:1] + qt_args)
     w = MainWindow()
     w.resize(1800, 1000)
     w.show()
-    if len(argv) > 1 and os.path.isdir(argv[1]):
-        w.load(scan(argv[1], include_gps_only=True))
+    if a.folder and os.path.isdir(a.folder):
+        w.load(scan(a.folder, include_gps_only=True))
+        if not a.gpx:
+            w.load_gpx_in(a.folder)
+    for g in a.gpx:
+        path, _, label = g.partition("=")
+        w.load_gpx(path, label or None)
     return app.exec()
 
 

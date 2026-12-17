@@ -1,4 +1,7 @@
-"""Map of buoy tracks and positions, plotted in Web Mercator metres over optional OSM tiles."""
+"""Map of buoy tracks and positions, plotted in Web Mercator metres over optional OSM tiles.
+
+add_overlay() adds another GPS's track from a GPX file (the base station's, the boat's), drawn dashed in
+magenta with a diamond at the cursor time; it stays when the drifters' recordings are reloaded."""
 
 from __future__ import annotations
 
@@ -12,15 +15,25 @@ from PySide6.QtGui import QPixmap, QTransform
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkDiskCache, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QCheckBox, QGraphicsPixmapItem, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from ..analysis.gpx import Gpx
 from ..analysis.session import Session, distance_m
 
 R_EARTH = 6378137.0
 HALF = math.pi * R_EARTH
 TILE_URL = "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
 MAX_TILES = 48
+OVERLAY_RGB = (255, 79, 216)
+OVERLAY_MAX_GAP_S = 120.0  # GPX tracks are sparser than the drifters' 1 Hz fixes (a watch: 1-9 s, gaps to ~95 s)
+
+
+# Distinct on the dark background and on map tiles, and unlike OVERLAY_RGB (magenta).
+UNIT_COLORS = ["#ff5a5a", "#ffb000", "#3ddc84", "#4aa8ff", "#b388ff", "#c8e040", "#ff8a3d", "#a0a0a0"]
 
 
 def unit_color(i: int) -> pg.Color:
+    """Colour of the i-th unit, on the map and the spectrogram rows."""
+    if i < len(UNIT_COLORS):
+        return pg.mkColor(UNIT_COLORS[i])
     return pg.intColor(i, hues=8, values=1, maxValue=255, sat=200)
 
 
@@ -152,6 +165,7 @@ class MapView(QWidget):
         self.markers: dict[str, pg.ScatterPlotItem] = {}
         self.labels: dict[str, pg.TextItem] = {}
         self.highlight: dict[str, pg.PlotDataItem] = {}
+        self.overlays: list[dict] = []  # {"label", "gpx", "items": [line, highlight, marker, text, ...]}
         self.plot.scene().sigMouseMoved.connect(self._moved)
 
     def set_session(self, session: Session) -> None:
@@ -178,13 +192,66 @@ class MapView(QWidget):
             self.labels[u] = pg.TextItem(f"U{u}", color="w", anchor=(-0.3, 1.2))
             self.plot.addItem(self.markers[u])
             self.plot.addItem(self.labels[u])
+        self._fit(xs, ys)
+
+    def _fit(self, xs: list, ys: list) -> None:
+        """Show all the given points and every overlay."""
+        for o in self.overlays:
+            tr = o["gpx"].track()
+            x, y = merc(tr.lat, tr.lon)
+            xs.append(x)
+            ys.append(y)
         if xs:
             x, y = np.concatenate(xs), np.concatenate(ys)
             pad = max(np.ptp(x), np.ptp(y), 500) * 0.1
             self.view.setRange(xRange=(x.min() - pad, x.max() + pad), yRange=(y.min() - pad, y.max() + pad))
 
+    # --- other GPS tracks (GPX) ---------------------------------------------------------------------------
+
+    def add_overlay(self, gpx: Gpx, label: str | None = None) -> None:
+        """Draw a GPX track (and its waypoints) over the map; see the module doc."""
+        label = label or gpx.name
+        tr = gpx.track()
+        c = pg.mkColor(*OVERLAY_RGB)
+        x, y = merc(tr.lat, tr.lon)
+        connect = np.ones(x.size, dtype=bool)
+        connect[:-1] = np.diff(tr.t) < OVERLAY_MAX_GAP_S
+        line = self.plot.plot(x, y, pen=pg.mkPen(c, width=1.5, style=Qt.DashLine), connect=connect)
+        hi = self.plot.plot([], [], pen=pg.mkPen(c, width=4))
+        marker = pg.ScatterPlotItem(size=14, symbol="d", brush=pg.mkBrush(c), pen=pg.mkPen("w", width=1.5))
+        text = pg.TextItem(label, color=c, anchor=(-0.15, 1.2))
+        text.setVisible(False)
+        items = [line, hi, marker, text]
+        for it in (marker, text):
+            self.plot.addItem(it)
+        for w in gpx.waypoints:
+            wx, wy = merc(w.lat, w.lon)
+            sp = pg.ScatterPlotItem([float(wx)], [float(wy)], size=9, symbol="t", brush=pg.mkBrush(None),
+                                    pen=pg.mkPen(c, width=1.5))
+            sp.setToolTip(f"{label}: {w.name} {w.lat:.6f}, {w.lon:.6f}")
+            wt = pg.TextItem(w.name, color=c, anchor=(-0.2, 0.5))
+            wt.setPos(float(wx), float(wy))
+            for it in (sp, wt):
+                self.plot.addItem(it)
+                items.append(it)
+        self.overlays.append({"label": label, "gpx": gpx, "items": items})
+        self._fit([], [])
+
+    def clear_overlays(self) -> None:
+        for o in self.overlays:
+            for it in o["items"]:
+                self.plot.removeItem(it)
+        self.overlays.clear()
+
+    def overlay_position(self, o: dict, t: float) -> tuple[float, float] | None:
+        return o["gpx"].position(t, max_gap_s=OVERLAY_MAX_GAP_S / 2)
+
     def set_highlight(self, t0: float, t1: float) -> None:
         """Thicken each track over [t0, t1] (e.g. the spectrogram window or a selected file)."""
+        for o in self.overlays:
+            tr = o["gpx"].track()
+            m = (tr.t >= t0) & (tr.t <= t1)
+            o["items"][1].setData(*merc(tr.lat[m], tr.lon[m]))
         if not self.session:
             return
         for u, item in self.highlight.items():
@@ -193,6 +260,19 @@ class MapView(QWidget):
             item.setData(*merc(tr.lat[m], tr.lon[m]))
 
     def set_time(self, t: float) -> None:
+        ov = []
+        for o in self.overlays:
+            p = self.overlay_position(o, t)
+            marker, text = o["items"][2], o["items"][3]
+            if p is None:
+                marker.setData([])
+                text.setVisible(False)
+                continue
+            ov.append((o["label"], p))
+            x, y = merc(*p)
+            marker.setData([float(x)], [float(y)])
+            text.setPos(float(x), float(y))
+            text.setVisible(True)
         if not self.session:
             return
         pos = {}
@@ -209,9 +289,11 @@ class MapView(QWidget):
             self.labels[u].setVisible(True)
         us = list(pos)
         pairs = [f"{a}–{b}: {distance_m(pos[a], pos[b]):,.0f} m" for i, a in enumerate(us) for b in us[i + 1:]]
+        pairs += [f"{label}–{u}: {distance_m(p, pos[u]):,.0f} m" for label, p in ov for u in us]
         self.ranges.setText("Ranges at cursor: " + ("   ".join(pairs) if pairs else "—"))
 
     def _moved(self, p) -> None:
         v = self.view.mapSceneToView(p)
         lat, lon = inv_merc(v.x(), v.y())
         self.hover.setText(f"{lat:.5f}, {lon:.5f}")
+
