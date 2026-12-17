@@ -59,5 +59,12 @@ ssh "${SSH_OPTS[@]}" "$DEST" 'bash ~/drifter/install-base.sh'
 
 BASE_PUB="$HOME/.config/drifter/base.pub"
 mkdir -p "$(dirname "$BASE_PUB")"
-ssh "${SSH_OPTS[@]}" "$DEST" 'cat ~/.ssh/id_ed25519.pub' > "$BASE_PUB.tmp" && mv "$BASE_PUB.tmp" "$BASE_PUB"
-echo "Saved the base station's ssh key to $BASE_PUB: push.sh authorizes it on the drifters"
+# (an `a && b` list doesn't trip set -e, so check: a failed fetch must not be reported as saved)
+if ssh "${SSH_OPTS[@]}" "$DEST" 'cat ~/.ssh/id_ed25519.pub' > "$BASE_PUB.tmp" && [ -s "$BASE_PUB.tmp" ]; then
+    mv "$BASE_PUB.tmp" "$BASE_PUB"
+    echo "Saved the base station's ssh key to $BASE_PUB: push.sh authorizes it on the drifters"
+else
+    rm -f "$BASE_PUB.tmp"
+    echo "warning: could not fetch the base station's ssh key; $BASE_PUB is unchanged (run push-base.sh again)" >&2
+    exit 1
+fi
