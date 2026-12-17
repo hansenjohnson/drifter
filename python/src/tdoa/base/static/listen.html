@@ -8,6 +8,7 @@
 <script src="/static/common.js"></script>
 <script src="/static/listenaudio.js"></script>
 <script src="/static/spectro.js"></script>
+<script src="/static/sounds.js"></script>
 </head>
 <body>
 <header>
@@ -27,7 +28,10 @@
     </select>
     <label for="contrast">Contrast</label>
     <input type="range" id="contrast" min="10" max="70" step="1">
-    <span class="dim">Click a sound to hear it. Drag sideways (or swipe, or use ← →) to look back up to an hour.</span>
+    <span class="zoom" role="group" aria-label="Zoom in time">Zoom
+      <button id="zoomout" aria-label="Zoom out" title="Zoom out (Ctrl + wheel, or −)">−</button><button id="zoomin" aria-label="Zoom in" title="Zoom in (Ctrl + wheel, or +)">+</button></span>
+    <button id="select" aria-pressed="false" title="Draw a box around a sound (or Shift-drag)">▭ Select a sound</button>
+    <span class="dim">Click a sound to hear it. Drag sideways (or ← →) to look back, up to an hour.</span>
   </div>
   <section class="spectro" id="spectro" tabindex="0" aria-label="Spectrograms of every drifter: click to hear a sound, drag sideways to scroll back in time, space to play or pause">
     <div class="transport">
@@ -44,7 +48,10 @@
   </section>
   <section class="panel">
     <h2>Detected sounds</h2>
-    <p class="note">Call detection, and sounds heard by several drifters (with their positions on the map), will be listed here.</p>
+    <div class="msg" id="soundmsg"></div>
+    <p class="note" id="nosounds">None yet. Press <b>Select a sound</b> above and drag a box around a call on one drifter (or Shift-drag).
+      It is listed here, and can be looked for on the other drifters to find where it came from.</p>
+    <ol class="sounds" id="sounds"></ol>
   </section>
 </main>
 <script>
@@ -54,6 +61,14 @@ fmax.value = String(view.fmax);
 if (!fmax.value) { fmax.value = "1000"; view.setFmax(1000); }
 contrast.value = String(view.contrast);
 fmax.addEventListener("change", () => view.setFmax(Number(fmax.value)));
+document.getElementById("zoomout").addEventListener("click", () => view.zoom(1.6));
+document.getElementById("zoomin").addEventListener("click", () => view.zoom(1 / 1.6));
+view.onNeedFmax = f => {  // a sound above the frequencies shown
+  const o = [...fmax.options].map(x => Number(x.value)).filter(x => x >= f).sort((a, b) => a - b)[0] ?? 4400;
+  fmax.value = String(o);
+  view.setFmax(o);
+};
+new SoundList(view, document.getElementById("sounds"), document.getElementById("nosounds"), document.getElementById("soundmsg"), document.getElementById("select"));
 contrast.addEventListener("input", () => view.setContrast(Number(contrast.value)));
 </script>
 </body>

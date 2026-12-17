@@ -177,3 +177,32 @@ function poll(fn, ms, banner) {
   };
   tick();
 }
+
+// --- sounds picked out on the listening page (/api/sounds), as the listening page and the map show them ---
+
+function soundName(s) { return `Sound ${s.id}`; }
+
+function soundBoxText(s) {
+  const t = new Date(1000 * s.t0).toLocaleTimeString([], { hour12: false }), d = s.t1 - s.t0;
+  return `drifter ${esc(s.unit)} · ${t} · ${d < 1 ? `${Math.round(1000 * d)} ms` : `${d.toFixed(1)} s`} · ${Math.round(s.f_low)}–${Math.round(s.f_high)} Hz`;
+}
+
+function metres(m) { return m < 10 ? `${m.toFixed(1)} m` : m < 1000 ? `${Math.round(m)} m` : `${(m / 1000).toFixed(1)} km`; }
+
+// where a sound came from, as HTML: `w` is its `where` (tdoa/base/sounds.py _result)
+function whereText(w) {
+  const heard = `Heard on drifters ${w.units.map(esc).join(", ")}`;
+  if (w.kind === "fix") {
+    return `<b class="good">Located</b> at ${w.lat.toFixed(5)}, ${w.lon.toFixed(5)}, ±${metres(w.semi_major_m)} × ${metres(w.semi_minor_m)} (95%)` +
+      (w.speed_shift_m >= 1 ? ` <span class="${w.speed_shift_m > 2 * w.semi_major_m ? "warned" : "dim"}">· a sound speed ${Math.round(w.speed_tol)} m/s off would move it ${metres(w.speed_shift_m)}</span>` : "") +
+      (w.ambiguous ? ` <span class="warned">· another position fits as well</span>` : "") +
+      (w.dof === 0 ? ` <span class="dim">· 3 drifters: nothing to check it against</span>` : "") +
+      (w.truth_m != null ? ` <span class="dim">· ${metres(w.truth_m)} from where it was simulated</span>` : "");
+  }
+  if (w.kind === "bearing") {
+    return `<b class="warned">Direction only</b>: ${Math.round(w.bearing_deg)}° (${compass(w.bearing_deg)}) ± ${Math.max(1, Math.round(w.bearing_sigma_deg))}° from the drifters; too far, or too uncertain, for a distance`;
+  }
+  if (w.kind === "curve") return `<b class="warned">No position</b>: ${heard.toLowerCase()} only, so it was somewhere along a curve. It takes 3.`;
+  const dropped = Object.entries(w.dropped || {}).map(([u, why]) => `drifter ${esc(u)}: ${esc(why)}`).join(", ");
+  return `<b class="bad">Could not be located</b>: ${esc(w.reason || "unknown")}${dropped ? ` <span class="dim">(${dropped})</span>` : ""}`;
+}

@@ -231,6 +231,7 @@ button.link { min-height: 0; padding: 2px 4px; border: 0; background: none; colo
 main.wide { max-width: none; }
 .scontrols { margin-top: 0; }
 .scontrols label { min-width: 0; }
+#select { min-width: 190px; }  /* the same for both of its texts: the rows must not move as a box is about to be drawn */
 .scontrols input[type=range] { width: 140px; }
 .spectro {
   position: relative; margin-bottom: 16px; padding: 10px 12px 6px;
@@ -239,11 +240,29 @@ main.wide { max-width: none; }
 .spectro:focus-visible { outline: 3px solid var(--accent); outline-offset: 1px; }
 .srows { cursor: grab; touch-action: pan-y; user-select: none; }
 .srows.dragging { cursor: grabbing; }
+.spectro.selecting .srows { cursor: crosshair; }
+.spectro.selecting .srow canvas, .srow.editing canvas { touch-action: none; }  /* a finger draws or changes a box, not the page */
 .srow + .srow { margin-top: 8px; }
 .srow-head { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; font-size: 15px; margin: 0 0 4px 52px; }
 .srow-head .badge { font-size: 12px; padding: 1px 8px; }
 .srow-note { font-size: 13px; }
 .srow canvas { display: block; width: 100%; height: clamp(90px, calc((100dvh - 420px) / 4), 240px); }
+.zoom { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 14px; }
+.zoom button { min-width: 40px; padding: 8px; font-weight: 600; }
+/* the sounds picked out (sounds.js) */
+.sounds { list-style: none; margin: 0; padding: 0; max-height: 70vh; overflow-y: auto; }
+.sounds li { border-top: 1px solid var(--line); padding: 10px 8px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+.sounds li:first-child { border-top: 0; }
+.sounds li.sel { background: var(--bg); box-shadow: inset 4px 0 0 var(--accent); padding-left: 14px; }
+.sound-show { border: 0; background: none; padding: 4px 0; text-align: left; color: var(--accent); min-height: 0; }
+.sound-show:hover { text-decoration: underline; }
+.sound-where, .sound-matches { flex: 1 0 100%; font-size: 14px; }
+.sound-do { display: flex; flex-wrap: wrap; gap: 8px; }
+.match { display: inline-block; padding: 1px 8px; margin: 0 4px 2px 0; border-radius: 999px; border: 1px dashed var(--line); font-size: 13px; }
+.match.good { border-color: var(--ok); color: var(--ok); }
+.match.fair { border-color: var(--warn); color: var(--warn); }
+.match.poor { border-color: var(--bad); color: var(--bad); }
+.match.none { color: var(--muted); }
 .saxis { display: block; width: 100%; height: 24px; }
 .sempty { margin: 20px 0 20px 52px; }
 .srow-listen { min-height: 30px; padding: 2px 12px; font-size: 14px; }

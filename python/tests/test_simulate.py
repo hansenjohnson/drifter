@@ -24,7 +24,7 @@ T0 = 1_800_000_000.0
 @pytest.fixture
 def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(SM, "PREFILL_S", 30.0)
-    monkeypatch.setattr(SM.Simulator.__init__, "__defaults__", (SP.HISTORY_S, 30.0, 1))
+    monkeypatch.setattr(SM.Simulator.__init__, "__defaults__", (SP.HISTORY_S, 30.0, 1, None))
     h = Hub(["2", "3"], str(tmp_path / "stream"), None, port=0, bind="127.0.0.1", latency_s=0.2).start()
     yield h
     h.stop()

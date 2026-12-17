@@ -12,7 +12,8 @@ second as the field test GUI records: see hub.py) and serves, at http://drifterb
   /listen      every buoy's live spectrogram and audio, with the last hour to scroll back through and replay
   /map         the base station and the buoys on a map (offline: the base map from map-setup.sh)
 JSON under /api/, live audio as int16 PCM on the websocket /ws/audio/<U>; spectrograms and the last
-hour's audio by time under /api/spectrogram/<U> and /api/audio/<U>.
+hour's audio by time under /api/spectrogram/<U> and /api/audio/<U>; the sounds picked out on the listening
+page, and where they came from, under /api/sounds (sounds.py).
 """
 
 from __future__ import annotations
@@ -37,6 +38,8 @@ from ..common import status as S
 from . import audio as A
 from . import control, spectro, wifi
 from .hub import Hub
+from .simulate import CENTER
+from .sounds import SoundError, Sounds
 
 STATIC = Path(__file__).parent / "static"
 
@@ -105,6 +108,16 @@ def map_info(map_dir: Path | None) -> dict:
             "tiles": "/map-data/area.pmtiles" if tiles else None, "chart": chart}
 
 
+def simulation_center(area: dict | None) -> tuple[float, float]:
+    """Where to put the simulated drifters: their usual place if the offline map shows it, else its middle."""
+    lat, lon = CENTER
+    if area and area.get("bbox"):
+        w, s, e, n = area["bbox"]
+        if not (w < lon < e and s < lat < n):
+            return (s + n) / 2, (w + e) / 2
+    return lat, lon
+
+
 def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] | None = None,
                background: bool = True, wifi_sync: wifi.WifiSync | None = None, gps=None,
                map_dir: str | Path | None = None) -> FastAPI:
@@ -113,6 +126,7 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
     map_dir: the offline base maps (map-setup.sh's MAP_DIR: street map and nautical chart), served at /map-data/."""
     map_root = Path(map_dir).resolve() if map_dir else None
     sync = wifi_sync or wifi.WifiSync(hub)
+    sounds = Sounds(hub, os.path.join(hub.out_dir, "sounds.json") if hub.out_dir else None)
     tasks: set[asyncio.Task] = set()
 
     def soon(coro) -> None:  # run after answering (a sync takes a while; a removal may cut us off)
@@ -363,10 +377,51 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
     async def post_simulation(body: dict = Body(...)):
         if not isinstance(body.get("on"), bool):
             raise HTTPException(400, "on must be true or false")
-        units = await asyncio.to_thread(hub.simulate, body["on"])
+        units = await asyncio.to_thread(hub.simulate, body["on"], simulation_center(map_info(map_root)["area"]))
         if body["on"] and not units:
             raise HTTPException(409, "every drifter is being received: there is no channel to simulate")
         return {"on": bool(units), "units": units}
+
+    # --- Sounds picked out on the listening page (sounds.py) ------------------------------
+
+    @asynccontextmanager
+    async def sound_errors():
+        try:
+            yield
+        except KeyError:
+            raise HTTPException(404, "no such sound (removed, or from a simulated feed that has ended)")
+        except SoundError as e:
+            raise HTTPException(400, str(e))
+
+    @app.get("/api/sounds")
+    def get_sounds():
+        return sounds.list()
+
+    @app.post("/api/sounds")
+    async def post_sound(box: dict = Body(...)):
+        async with sound_errors():
+            return await asyncio.to_thread(sounds.add, box)
+
+    @app.get("/api/sounds/{sound_id}")
+    async def get_sound(sound_id: int):
+        async with sound_errors():
+            return await asyncio.to_thread(sounds.get, sound_id)
+
+    @app.put("/api/sounds/{sound_id}")
+    async def put_sound(sound_id: int, box: dict = Body(...)):
+        async with sound_errors():
+            return await asyncio.to_thread(sounds.edit, sound_id, box)
+
+    @app.delete("/api/sounds/{sound_id}")
+    async def delete_sound(sound_id: int):
+        async with sound_errors():
+            await asyncio.to_thread(sounds.remove, sound_id)
+        return {"done": True}
+
+    @app.post("/api/sounds/{sound_id}/localize")
+    async def localize_sound(sound_id: int):
+        async with sound_errors():
+            return await asyncio.to_thread(sounds.localize, sound_id)
 
     def spectro_status() -> dict:
         units = []
@@ -374,7 +429,7 @@ def create_app(hub: Hub, version_file: str | None = None, radio_cmd: list[str] |
             s = hub.summary(u)
             units.append({"unit": u, "state": s["state"], "heard_age": s["heard_age"], "sim": s["simulated"],
                           "clock": hub.spectro_clock(u), "audio_end": hub.audio_latest(u)})
-        return {"type": "status", "server_time": time.time(), "units": units}
+        return {"type": "status", "server_time": time.time(), "units": units, "sounds_rev": sounds.rev}
 
     @app.websocket("/ws/spectrogram")
     async def spectrogram_ws(ws: WebSocket):

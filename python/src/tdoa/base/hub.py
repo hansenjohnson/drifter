@@ -44,6 +44,8 @@ STATS_CSV_INTERVAL_S = 60.0
 METRICS_INTERVAL_S = 1.0  # metrics.csv: a row per unit this often, as the field test GUI
 RX_CHANNEL_EVERY = 5      # look up the base station's own channel every this many metrics rows
 GPS_MAX_AGE_S = 15.0
+TRACK_LEN = 2000          # positions kept per unit: over an hour of statuses
+TRACK_GAP_S = 60.0        # a unit's position is known this far from a fix
 
 
 @dataclass
@@ -161,6 +163,7 @@ class Hub:
         self.sim: Simulator | None = None     # the simulated feed, changed only by the hub thread ...
         self._sim_next: queue.Queue[tuple[Simulator | None, threading.Event]] = queue.Queue()  # ... on request
         self._sim_lock = threading.Lock()
+        self.track: dict[str, deque[tuple[float, float, float]]] = {}  # unit -> recent (time, lat, lon)
         self.reachable: dict[str, tuple[bool, float]] = {}  # unit -> (ssh port open, when checked); control.py
         self.links: dict[str, LinkTail] = {}
         if wfb_log_dir:
@@ -259,7 +262,7 @@ class Hub:
             sp = self.spectro[b.unit] = SP.UnitSpectrogram(self.spectro_history_s)
             self.audio[b.unit] = AU.UnitAudio(self.spectro_history_s)
         cols = sp.feed(b)
-        self.audio[b.unit].add(sp.block_time, b)
+        self.audio[b.unit].add(sp.block_time, b, sp.clock)
         if b.valid and self.simulated(b.unit):  # the real drifter is here: it takes its channel back
             self.sim.units.remove(b.unit)
             self._source_changed([b.unit])
@@ -281,9 +284,10 @@ class Hub:
         sim = self.sim
         return sim is not None and unit in sim.units
 
-    def simulate(self, on: bool) -> list[str]:
-        """Switch the simulated feed on (for every expected unit not being received) or off; returns the
-        units simulated. Takes a few seconds to switch on (it makes some history): not for the event loop."""
+    def simulate(self, on: bool, center: tuple[float, float] | None = None) -> list[str]:
+        """Switch the simulated feed on (for every expected unit not being received) or off; returns the units
+        simulated. They float around center (lat, lon). Takes a few seconds to switch on (it makes some
+        history): not for the event loop."""
         with self._sim_lock:
             if on and self.sim and self.sim.units:
                 return list(self.sim.units)
@@ -293,7 +297,7 @@ class Hub:
                 units = [u for u in self.expected if now - self.last_audio.get(u, 0) > LINK_LOST_S]
                 if not units:
                     return []
-                sim = Simulator(units, now, self.spectro_history_s)
+                sim = Simulator(units, now, self.spectro_history_s, center=center)
                 sim.advance(now)
             done = threading.Event()
             self._sim_next.put((sim, done))
@@ -327,6 +331,9 @@ class Hub:
         wrote = False
         while not self.rx.statuses.empty():
             u, st, t = self.rx.statuses.get()
+            g = st.get("gps") or {}
+            if g.get("mode", 0) >= 2 and g.get("lat") is not None and g.get("lon") is not None:
+                self.track.setdefault(u, deque(maxlen=TRACK_LEN)).append((t - g.get("age", 0.0), g["lat"], g["lon"]))
             if self.status_f:
                 self.status_f.write(json.dumps({"arrival": round(t, 3), "unit": u, **st}) + "\n")
                 wrote = True
@@ -462,6 +469,16 @@ class Hub:
         """The time up to which the unit's audio has been received."""
         au = self._shown("audio", unit)
         return au.latest if au and au.latest else None
+
+    def position(self, unit: str, t: float) -> tuple[float, float] | None:
+        """Where the (real) unit was at time t, from its status packets; None if it had no fix around then."""
+        track = list(self.track.get(unit, ()))
+        if not track:
+            return None
+        ts, lat, lon = (np.array(v) for v in zip(*sorted(track)))
+        if np.abs(ts - t).min() > TRACK_GAP_S:
+            return None
+        return float(np.interp(t, ts, lat)), float(np.interp(t, ts, lon))
 
     def spectro_clock(self, unit: str) -> str | None:
         sp = self._shown("spectro", unit)

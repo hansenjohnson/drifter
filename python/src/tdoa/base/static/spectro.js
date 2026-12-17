@@ -1,5 +1,6 @@
 // Live scrolling spectrograms of every drifter, for the real-time listening page (listen.html). Needs common.js
-// and listenaudio.js (the sound: a click on a spectrogram plays that drifter from there).
+// and listenaudio.js (the sound: a click on a spectrogram plays that drifter from there); sounds.js adds the
+// boxes drawn around sounds.
 //
 // The base station makes the spectrograms (tdoa/base/spectro.py) and keeps the last hour; this page only
 // draws them. New columns come over /ws/spectrogram as they are made, and anything older (the view when
@@ -15,6 +16,7 @@ const TILE_S = 10;
 const LIVE_DELAY_S = 2;            // the live edge: a little behind now, so most columns are in when drawn
 const PX_PER_S = 25;               // the view spans width / PX_PER_S seconds...
 const MIN_SPAN_S = 15, MAX_SPAN_S = 60;  // ...within these
+const ZOOM_SPAN_S = [2, 60];       // zoomed in or out by hand
 const GUTTER = 52;                 // css px on the left for the frequency axis (none on a phone: see gutter())
 const PHONE = matchMedia("(max-width: 600px)");  // as in app.css
 const MAX_TILES = 60;              // per drifter, ~10 min kept in the page (older ones are fetched again)
@@ -78,8 +80,17 @@ class Drifter {  // one row: a drifter's tiles and how it is drawn
     this.canvas = this.el.querySelector("canvas");
     this.listenBtn = this.el.querySelector(".srow-listen");
     this.listenBtn.addEventListener("click", () => view.listen(unit));
+    this.geo = { G: 0, W: 1, H: 1, iw: 1, t0: 0, t1: 1, top: 1 };  // how it was last drawn: see rect()
     this.heard = null;       // being listened to (drawn on the button and the playhead)
     this.ctx = this.canvas.getContext("2d");
+  }
+
+  // between times and frequencies and the canvas's css pixels, as last drawn
+  timeAt(x) { const g = this.geo; return g.t0 + (Math.max(g.G, Math.min(g.W, x)) - g.G) / g.iw * (g.t1 - g.t0); }
+  freqAt(y) { const g = this.geo; return (1 - Math.max(0, Math.min(g.H, y)) / g.H) * g.top; }
+  rect(box) {
+    const g = this.geo, x = t => g.G + (t - g.t0) / (g.t1 - g.t0) * g.iw, y = f => g.H - Math.min(1.02, f / g.top) * g.H;
+    return { x0: x(box.t0), x1: x(box.t1), y0: y(box.f_high), y1: y(box.f_low) };
   }
 
   tile(idx, create = true) {
@@ -238,6 +249,8 @@ class Drifter {  // one row: a drifter's tiles and how it is drawn
 
     const binHz = v.cfg.fs / v.cfg.nfft;
     const nBins = Math.min(v.cfg.bins, Math.round(fmax / binHz) + 1);
+    const top = (nBins - 1) * binHz;  // the image's top edge: within half a bin of fmax
+    this.geo = { G, W, H, iw, t0, t1, top };
     ctx.imageSmoothingEnabled = true;
     this.colours();  // brings lutKey up to date: tiles painted with other colours are repainted
     ctx.save();
@@ -251,6 +264,7 @@ class Drifter {  // one row: a drifter's tiles and how it is drawn
       const dx = Math.floor(x0);
       ctx.drawImage(tile.canvas, 0, tile.bins - nBins, tile.slots, nBins, dx, 0, Math.ceil(x1) - dx, H);
     }
+    v.sounds?.draw(this, ctx);
     if (playhead != null && playhead >= t0 && playhead <= t1) {
       const x = G + (playhead - t0) / span * iw, w = this.heard ? 2 : 1;
       ctx.fillStyle = "rgba(0, 0, 0, .6)"; ctx.fillRect(x - w / 2 - 1, 0, w + 2, H);
@@ -266,7 +280,6 @@ class Drifter {  // one row: a drifter's tiles and how it is drawn
     ctx.fillStyle = css.getPropertyValue("--muted");
     ctx.font = "12px system-ui, sans-serif";
     ctx.textAlign = "right";
-    const top = (nBins - 1) * binHz;  // the image's top edge: within half a bin of fmax
     for (const f of [0, fmax / 2, fmax]) {
       const y = H - f / top * H;
       ctx.textBaseline = f === 0 ? "bottom" : f === fmax ? "top" : "middle";
@@ -288,6 +301,9 @@ class SpectroView {
     this.offsets = [];  // (base station time - this clock) estimates
     this.offset = 0;
     this.live = true; this.viewEnd = 0;
+    this.zoomS = null;       // the span shown, if not the usual one
+    this.zoomedFor = false;  // ...because a sound is being shown: gone again on returning to live
+    this.sounds = null;      // sounds.js
     this.fmax = Number(localStorage.getItem("drifter.listen.fmax")) || 1000;
     this.contrast = Number(localStorage.getItem("drifter.listen.contrast")) || 45;
     this.rangeDb = 90 - this.contrast;
@@ -311,7 +327,8 @@ class SpectroView {
 
   gutter() { return PHONE.matches ? 0 : GUTTER; }
   serverNow() { return Date.now() / 1000 + this.offset; }
-  span() { return Math.max(MIN_SPAN_S, Math.min(MAX_SPAN_S, (this.rowsEl.clientWidth - this.gutter()) / PX_PER_S)); }
+  span() { return this.zoomS ?? this.usualSpan(); }
+  usualSpan() { return Math.max(MIN_SPAN_S, Math.min(MAX_SPAN_S, (this.rowsEl.clientWidth - this.gutter()) / PX_PER_S)); }
   liveEdge() { return this.serverNow() - LIVE_DELAY_S; }
   oldest() { return this.serverNow() - (this.cfg ? this.cfg.history_s : 3600); }
 
@@ -367,8 +384,10 @@ class SpectroView {
       }
       this.joined = false;
       this.showSimulated();
+      this.sounds?.sync(m.sounds_rev);
     } else if (m.type === "source") {
       const d = this.setSource(m.unit, m.sim, m.audio_end);
+      this.sounds?.render();
       if (d.status) d.setStatus({ ...d.status, sim: m.sim });
       this.showSimulated();
     }
@@ -445,6 +464,20 @@ class SpectroView {
     this.showUntil(end);
   }
 
+  hold() { this.showUntil(this.live ? this.liveEdge() : this.viewEnd); }  // stand still
+
+  zoom(factor) {  // about the middle, or the live edge
+    const was = this.span(), span = Math.max(ZOOM_SPAN_S[0], Math.min(ZOOM_SPAN_S[1], was * factor));
+    this.zoomS = span; this.zoomedFor = false;
+    if (!this.live) this.showUntil(this.viewEnd - was / 2 + span / 2);
+  }
+
+  showBox(b, span) {  // scroll back to a sound, zoomed in on it
+    if (this.zoomS == null || this.zoomedFor || b.t1 - b.t0 > this.zoomS) { this.zoomS = span; this.zoomedFor = true; }
+    if (b.f_high > this.fmax) this.onNeedFmax?.(b.f_high);
+    this.showUntil((b.t0 + b.t1) / 2 + this.span() / 2);
+  }
+
   showUntil(end) {  // leave the live edge
     this.live = false;
     this.viewEnd = Math.min(this.liveEdge(), Math.max(this.oldest() + this.span(), end));
@@ -460,6 +493,7 @@ class SpectroView {
 
   goLive() {  // both
     this.live = true;
+    if (this.zoomedFor) { this.zoomS = null; this.zoomedFor = false; }
     if (this.player.playing) this.player.goLive(); else this.player.live = true;
   }
 
@@ -529,30 +563,45 @@ class SpectroView {
     el.addEventListener("pointerdown", e => {
       if (e.button !== 0 || drag || e.target.closest("button")) return;  // (a captured button gets no click)
       const d = [...this.drifters.values()].find(r => r.canvas === e.target);
-      drag = { x: e.clientX, x0: e.clientX, id: e.pointerId, d, moved: false };
+      const r = (d?.canvas ?? el).getBoundingClientRect();
+      const box = d && this.cfg ? this.sounds?.press(d, e.clientX - r.left, e.clientY - r.top, e) : null;
+      drag = { x: e.clientX, x0: e.clientX, id: e.pointerId, d, moved: false, box, r };
       el.setPointerCapture(e.pointerId);
-      el.classList.add("dragging");
+      if (!box) el.classList.add("dragging");
     });
     el.addEventListener("pointermove", e => {
-      if (!drag || e.pointerId !== drag.id) return;
+      if (!drag) {  // hovering: show what a drag would do
+        const d = [...this.drifters.values()].find(r => r.canvas === e.target), r = d?.canvas.getBoundingClientRect();
+        el.style.cursor = d ? this.sounds?.cursor(d, e.clientX - r.left, e.clientY - r.top) ?? "" : "";
+        return;
+      }
+      if (e.pointerId !== drag.id) return;
+      if (drag.box) return drag.box.move(e.clientX - drag.r.left, e.clientY - drag.r.top);
       if (!drag.moved && Math.abs(e.clientX - drag.x0) < CLICK_PX) return;
       drag.moved = true;
       const dx = e.clientX - drag.x;
       drag.x = e.clientX;
       this.panBy(-dx / (el.clientWidth - this.gutter()) * this.span());
     });
-    const end = e => {
+    const end = async e => {
       if (!drag || e.pointerId !== drag.id) return;
-      const { d, moved } = drag;
+      const { d, moved, box } = drag;
       drag = null;
       el.classList.remove("dragging");
+      if (box && await box.end(e.type !== "pointerup")) return;  // (else it was only a click)
       if (e.type !== "pointerup" || moved || !d || !this.cfg) return;
       const r = d.canvas.getBoundingClientRect(), x = e.clientX - r.left - this.gutter();
-      if (x >= 0) this.playFrom(d.unit, this.viewEnd - this.span() * (1 - x / (r.width - this.gutter())));
+      if (x < 0) return;
+      this.sounds?.click(d, e.clientX - r.left, e.clientY - r.top);
+      this.playFrom(d.unit, this.viewEnd - this.span() * (1 - x / (r.width - this.gutter())));
     };
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
     el.addEventListener("wheel", e => {
+      if (e.ctrlKey) {  // (a trackpad pinch is one too)
+        e.preventDefault();
+        return this.zoom(Math.exp(Math.max(-60, Math.min(60, e.deltaY)) / 200));
+      }
       const dx = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.shiftKey ? e.deltaY : 0;
       if (!dx) return;  // vertical: the page scrolls
       e.preventDefault();
@@ -567,6 +616,8 @@ class SpectroView {
       } else if (e.key === "ArrowLeft") this.panBy(-this.span() / 5);
       else if (e.key === "ArrowRight") this.panBy(this.span() / 5);
       else if (e.key === "End") this.goLive();
+      else if (e.key === "+" || e.key === "=") this.zoom(1 / 1.5);
+      else if (e.key === "-") this.zoom(1.5);
       else return;
       e.preventDefault();
     });
@@ -633,13 +684,13 @@ class SpectroView {
     g.font = "12px system-ui, sans-serif";
     g.textAlign = "center"; g.textBaseline = "top";
     const span = t1 - t0, iw = W - G;
-    const step = span <= 20 ? 2 : span <= 40 ? 5 : 10;
+    const step = span <= 4 ? 0.5 : span <= 10 ? 1 : span <= 20 ? 2 : span <= 40 ? 5 : 10;
     const minGap = 70;  // px between labels
     const labelEvery = Math.max(1, Math.ceil(minGap / (step / span * iw)));
     for (let t = Math.ceil(t0 / step) * step, k = Math.round(t / step); t <= t1; t += step, k++) {
       const x = G + (t - t0) / span * iw;
       g.fillRect(Math.round(x), 0, 1, 5);
-      if (k % labelEvery === 0 && x > G + 25 && x < W - 25) g.fillText(clockTime(t), x, 8);
+      if (k % labelEvery === 0 && x > G + 25 && x < W - 25) g.fillText(clockTime(t) + (step < 1 ? (t % 1 ? ".5" : ".0") : ""), x, 8);
     }
   }
 }

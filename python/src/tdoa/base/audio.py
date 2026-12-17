@@ -4,6 +4,7 @@ The hub adds each unit's blocks (tdoa.receive.rx.Block) to a UnitAudio at the sa
 spectrogram (spectro.UnitSpectrogram.block_time), so what is heard lines up with what is drawn. The page
 fetches short pieces by time (/api/audio/{unit}), for live listening as well as for replaying: live is
 only the newest audio. Dropouts come out as silence, so a piece is always as long as the time it covers.
+clip() is the same audio for measuring with: on an even grid in the drifter's time, with what is real marked.
 """
 
 from __future__ import annotations
@@ -56,6 +57,7 @@ class Entry:
     pos: int        # of its first sample, counted from the first one ever stored
     n: int
     fs: float
+    clock: str = "gps"  # what timed it: see spectro.py
 
 
 class UnitAudio:
@@ -70,8 +72,8 @@ class UnitAudio:
         self.next: tuple[int, int] | None = None  # (session, sample_index) that continues the last entry
         self.lock = threading.Lock()
 
-    def add(self, t0: float, b) -> None:
-        """Take one block whose first sample is at time t0."""
+    def add(self, t0: float, b, clock: str = "gps") -> None:
+        """Take one block whose first sample is at time t0, by that clock."""
         n, cap = b.samples.size, len(self.ring)
         with self.lock:
             self.fs = b.fs
@@ -81,11 +83,11 @@ class UnitAudio:
                 return
             x = np.clip(np.round(b.samples * 32768.0), -32768, 32767).astype(np.int16)
             e = self.entries[-1] if self.entries else None
-            if (e is not None and self.next == (b.session, b.sample_index) and e.n < ENTRY_S * e.fs
+            if (e is not None and self.next == (b.session, b.sample_index) and e.n < ENTRY_S * e.fs and e.clock == clock
                     and abs(e.t0 + e.n / e.fs - t0) < EXTEND_S):
                 e.n += n
             else:
-                self.entries.append(Entry(t0, self.written, n, b.fs))
+                self.entries.append(Entry(t0, self.written, n, b.fs, clock))
             self.ring[(self.written + np.arange(n)) % cap] = x
             self.written += n
             self.next = (b.session, b.sample_index + n)
@@ -117,3 +119,37 @@ class UnitAudio:
             if end - at >= JOIN_S:
                 out.append(np.zeros(int(round((end - at) * fs)), np.int16))
         return Piece(start, end, latest, int(round(fs)), valid, np.concatenate(out) if out else np.zeros(0, np.int16))
+
+    def clip(self, start: float, end: float) -> tuple[np.ndarray, np.ndarray, float, float, set[str]] | None:
+        """The audio from start to end for measuring arrival times: (samples, which are real, time of the
+        first one, sample rate, clocks). Sample i is at t0 + i / fs, to within half a sample; None if there is
+        no audio at all in the stretch."""
+        with self.lock:
+            es = sorted((e for e in self.entries if e.t0 < end and e.t0 + e.n / e.fs > start), key=lambda e: e.t0)
+            data = [self.ring[(e.pos + np.arange(e.n)) % len(self.ring)] for e in es]
+        if not es:
+            return None
+        fs = float(np.median([e.fs for e in es]))
+        # consecutive entries are one run of samples: timed as a whole, not entry by entry
+        runs: list[list[int]] = []
+        for i, e in enumerate(es):
+            p = es[i - 1] if i else None
+            if p is not None and e.pos == p.pos + p.n and abs(p.t0 + p.n / fs - e.t0) < JOIN_S:
+                runs[-1].append(i)
+            else:
+                runs.append([i])
+        placed = []
+        for run in runs:
+            off = np.concatenate([[0], np.cumsum([es[i].n for i in run])])
+            t0 = float(np.mean([es[i].t0 - o / fs for i, o in zip(run, off)]))
+            placed.append((t0, np.concatenate([data[i] for i in run])))
+        ref = max(placed, key=lambda p: p[1].size)[0]  # the longest run's samples are the grid
+        t_grid = ref + np.floor((start - ref) * fs + 1e-6) / fs  # at or just before start, as search.find expects
+        n = max(0, int(np.ceil((end - t_grid) * fs - 1e-6)))
+        x, valid = np.zeros(n), np.zeros(n, bool)
+        for t0, y in placed:
+            k = int(round((t0 - t_grid) * fs))
+            a, z = max(0, k), min(n, k + y.size)
+            if z > a:
+                x[a:z], valid[a:z] = y[a - k:z - k] / 32768.0, True
+        return (x, valid, float(t_grid), fs, {e.clock for e in es}) if valid.any() else None
