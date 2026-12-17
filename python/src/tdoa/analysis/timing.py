@@ -45,6 +45,7 @@ import os
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import ndimage
 
 from . import cache
 from .io import GpsInfo, LogInfo, Recording, TimInfo, WavInfo
@@ -118,9 +119,12 @@ def system_to_gps(t_sys: float | np.ndarray, gps: GpsInfo) -> float | np.ndarray
     off = gps.clock_offset
     # PPS edges are logged against the nearest GPS second; wrap to +/-0.5 s.
     off = (off + 0.5) % 1.0 - 0.5
-    # Reject outliers (missed or late PPS interrupts) before interpolating.
-    med = np.median(off)
-    good = np.abs(off - med) < max(5 * np.median(np.abs(off - med)), 1e-4)
+    # Reject outliers (missed or late PPS interrupts) before interpolating. Each edge is compared
+    # with its neighbours, not the whole file: chrony correcting the clock just after it locks moves
+    # the offset by milliseconds for good, and those edges must be kept. "reflect" (not "nearest")
+    # so that a bad first or last edge is outvoted too.
+    dev = np.abs(off - ndimage.median_filter(off, size=5, mode="reflect"))
+    good = dev < max(5 * np.median(dev), 1e-4)
     return t_sys - np.interp(t_sys, gps.pps_clock[good], off[good])
 
 

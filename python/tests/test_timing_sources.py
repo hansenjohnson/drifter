@@ -7,7 +7,7 @@ from scipy.special import sici
 
 from tdoa.analysis.io import Recording, parse_stem, parse_tim
 from tdoa.analysis.ppsdetect import find_edges, label_edges
-from tdoa.analysis.timing import ALSA_TS_LATENCY_S, file_clock
+from tdoa.analysis.timing import ALSA_TS_LATENCY_S, file_clock, system_to_gps
 
 FS = 44100
 STEM = "001-UNIT1-2026-04-20_172000"
@@ -49,6 +49,52 @@ def test_alsa_timestamps_recover_start_and_rate(tmp_path):
     assert c.method == "alsa-ts"
     assert abs(c.t0 - t0) < 20e-6
     assert abs(c.fs / fs_true - 1) < 0.1e-6
+
+
+def write_pps(path, first_second, offsets):
+    """A .gps file of PPS records, one per second, with the given system-minus-GPS offsets (seconds)."""
+    with open(path, "w") as f:
+        for s, off in enumerate(offsets, first_second):
+            ns = s * 10**9 + int(round(off * 1e9))
+            f.write(f'{{"class":"PPS","real_sec":{s},"real_nsec":0,'
+                    f'"clock_sec":{ns // 10**9},"clock_nsec":{ns % 10**9}}}\n')
+
+
+def test_alsa_clock_survives_chrony_correcting_the_clock(tmp_path):
+    """The clock was 2.8 ms slow when the file started, and chrony pulled it in over ~3 s.
+
+    PPS offsets as logged by drifter 2 on 2026-12-11 (dep_105, file 001). Rejecting the first
+    ones as outliers put the whole file 0.8 ms off, with a claimed uncertainty of 20 us.
+    """
+    rng = np.random.default_rng(3)
+    dur, t0 = 120, 1776705600.4
+    offsets = np.full(dur + 3, -1e-6)
+    offsets[:8] = [-2845e-6, -2824e-6, -1761e-6, -5e-6, -4e-6, -8e-6, -8e-6, -10e-6]
+    first = int(t0)
+    rec = make_rec(tmp_path, np.zeros(dur * FS, dtype=np.int16))
+    write_pps(rec.gps_path, first, offsets)
+    frame = np.arange(1024, dur * FS, 1024)
+    t_gps = t0 + frame / FS
+    t_sys = t_gps + np.interp(t_gps, first + np.arange(offsets.size), offsets)
+    t_sys += ALSA_TS_LATENCY_S + rng.exponential(10e-6, frame.size)
+    with open(rec.tim_path, "w") as f:
+        f.write("# unit=1\n# rate=44100\nframe,sec,nsec,avail\n")
+        for fr, t in zip(frame, t_sys):
+            f.write(f"{fr},{int(t)},{int(round((t % 1) * 1e9))},0\n")
+
+    c = file_clock(rec)
+    assert c.method == "alsa-ts"
+    assert np.abs(c.time(frame) - t_gps).max() < 20e-6
+
+
+def test_late_pps_interrupts_are_rejected(tmp_path):
+    """Isolated late edges are dropped wherever they fall, including first and last."""
+    rec = make_rec(tmp_path, np.zeros(FS, dtype=np.int16))
+    first, offsets = 1776705600, np.full(60, 50e-6)
+    offsets[[0, 20, 21, 59]] += 5e-3
+    write_pps(rec.gps_path, first, offsets)
+    t = first + np.linspace(0.5, 58.5, 200)
+    assert np.abs(system_to_gps(t, rec.gps()) - (t - 50e-6)).max() < 1e-6
 
 
 def pps_channel(n, t0, fs_true, amp=0.03, width_s=0.1):
